@@ -6,7 +6,7 @@ Train gradient-boosted trees, explain predictions, and load XGBoost model files
 in Node.js and the browser. Train in Python and predict in TypeScript, or
 export your TypeScript model for use in Python.
 
-[Quick start](#quick-start) · [Python models](#use-a-model-from-python) · [Training](#train-with-more-control) · [Runtimes](#runtimes) · [License](#license)
+[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/FEATURES.md) · [Python models](#use-a-model-from-python) · [Training](#train-with-more-control) · [Runtimes](#runtimes) · [License](#license)
 
 ## Quick start
 
