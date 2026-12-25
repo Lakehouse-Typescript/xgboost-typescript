@@ -1,25 +1,28 @@
 # xgboost-typescript
 
-XGBoost for TypeScript: train, evaluate, explain and serve gradient boosted trees in Node and in the
-browser.
+Node.js 20+ · [Source setup](#quick-start) · [Ecosystem][lh-hub]
 
-- **The same results.** Trees, predictions and model files match XGBoost 3.5 for the same data,
-  parameters and seed.
-- **One model file for every language.** Train in Python and predict in TypeScript, or the other way
-  round.
-- **Complete.** Regression, classification, ranking, survival analysis, categorical features, SHAP
-  values, cross validation, early stopping, custom objectives.
-- **Fast.** Several threads and WebAssembly keep pace with the native library.
-- **Plain TypeScript.** No dependencies and no native build. Every option is typed and
-  documented in your editor.
+Train gradient-boosted trees, explain predictions, and load XGBoost model files
+in Node.js and the browser. Train in Python and predict in TypeScript, or
+export your TypeScript model for use in Python.
 
-```bash
-npm install xgboost-typescript
-```
+[Quick start](#quick-start) · [Python models](#use-a-model-from-python) · [Training](#train-with-more-control) · [Runtimes](#runtimes) · [License](#license)
 
 ## Quick start
 
-```ts
+These steps use Git, Node.js 24, and npm. Build from a fresh checkout.
+
+```sh
+git clone https://github.com/Lakehouse-Typescript/xgboost-typescript.git
+cd xgboost-typescript
+npm ci
+npm run build
+```
+
+Save `predict.mjs` in the checkout and run `node predict.mjs`. The classifier
+learns from six rows and prints `yes` for a new visitor.
+
+```js
 import { XGBClassifier } from 'xgboost-typescript';
 
 const rows = [
@@ -32,14 +35,18 @@ const rows = [
 ];
 const answers = ['no', 'yes', 'yes', 'no', 'yes', 'no'];
 
-const model = new XGBClassifier<string>({ nEstimators: 20, maxDepth: 3, minChildWeight: 0 });
+const model = new XGBClassifier({ nEstimators: 20, maxDepth: 3, minChildWeight: 0 });
 model.fit(rows, answers);
 
-model.predict([{ age: 40, city: 'Hue', visits: 8 }]); // ['yes']
-model.predictProba([{ age: 40, city: 'Hue', visits: 8 }]).toArray(); // [[…, …]], one probability per entry of model.classes
+const visitor = [{ age: 40, city: 'Hue', visits: 8 }];
+console.log(model.predict(visitor)[0]);
 ```
 
-Text columns become categorical features and `null` is a missing value, both without any preparation.
+Use `model.predictProba(visitor).toArray()` to see the probabilities in
+`model.classes` order. Text columns become categorical features and `null` is a missing value, both without any preparation.
+
+To use the library in another project, run `npm pack` in the checkout. In your
+app, run `npm install` followed by the path to the generated `.tgz` file.
 
 ## Use a model from Python
 
@@ -419,3 +426,5 @@ and later.
 ## License
 
 Apache-2.0. A port of [XGBoost](https://github.com/dmlc/xgboost) by the XGBoost contributors, see `NOTICE`.
+
+[lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs
