@@ -423,6 +423,18 @@ A server that is bundled into one file keeps its threads when the package stays 
 The package is an ES module that also loads with `require` since Node 20.19. The types work with TypeScript 5
 and later.
 
+## Bound tree growth
+
+With `treeMethod: 'hist'`, `maxDepth: 3` and `maxLeaves: 5`, a tree can
+have at most five leaves and each path can have at most three splits.
+`growPolicy: 'depthwise'` prioritizes shallow nodes. `'lossguide'` prioritizes
+the largest improvement, so a promising branch can reach depth three first.
+
+A zero value removes that particular ceiling for histogram trees. For
+example, `maxDepth: 0, maxLeaves: 16` lets gain guide the shape within
+sixteen leaves. `maxLeaves: 0, maxDepth: 4` keeps the depth ceiling.
+The exact tree method requires a positive depth.
+
 ## License
 
 Apache-2.0. A port of [XGBoost](https://github.com/dmlc/xgboost) by the XGBoost contributors, see `NOTICE`.
