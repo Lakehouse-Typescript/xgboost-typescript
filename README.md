@@ -1,6 +1,6 @@
 # xgboost-typescript
 
-Node.js 20+ · [Source setup](#quick-start) · [Ecosystem][lh-hub]
+Node.js 20+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
 
 Train gradient-boosted trees, explain predictions, and load XGBoost model files
 in Node.js and the browser. Train in Python and predict in TypeScript, or
@@ -10,16 +10,13 @@ export your TypeScript model for use in Python.
 
 ## Quick start
 
-These steps use Git, Node.js 24, and npm. Build from a fresh checkout.
+Install the package in your project.
 
 ```sh
-git clone https://github.com/Lakehouse-Typescript/xgboost-typescript.git
-cd xgboost-typescript
-npm ci
-npm run build
+npm install xgboost-typescript
 ```
 
-Save `predict.mjs` in the checkout and run `node predict.mjs`. The classifier
+Save `predict.mjs` in the same directory and run `node predict.mjs`. The classifier
 learns from six rows and prints `yes` for a new visitor.
 
 ```js
@@ -44,9 +41,6 @@ console.log(model.predict(visitor)[0]);
 
 Use `model.predictProba(visitor).toArray()` to see the probabilities in
 `model.classes` order. Text columns become categorical features and `null` is a missing value, both without any preparation.
-
-To use the library in another project, run `npm pack` in the checkout. In your
-app, run `npm install` followed by the path to the generated `.tgz` file.
 
 ## Use a model from Python
 
@@ -457,4 +451,5 @@ console.log(restored.featureNames, restored.categories);
 
 Apache-2.0. A port of [XGBoost](https://github.com/dmlc/xgboost) by the XGBoost contributors, see `NOTICE`.
 
+[lh-pkg]: https://www.npmjs.com/package/xgboost-typescript
 [lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs
