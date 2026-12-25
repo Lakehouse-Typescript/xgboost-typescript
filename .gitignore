@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.tgz
+reference/math/ieee754.cc
+reference/math/math.so
+.readme-*
+__pycache__

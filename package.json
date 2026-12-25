@@ -1,0 +1,23 @@
+{
+  "name": "xgboost-typescript",
+  "version": "0.1.0",
+  "description": "XGBoost for TypeScript: train, evaluate, explain and serve gradient boosted trees in Node and the browser, with models that match XGBoost 3.5.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./package.json": "./package.json"
+  },
+  "files": ["dist", "README.md", "LICENSE", "NOTICE", "CHANGELOG.md"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && tsc -p tsconfig.types.json && node -e \"for (const f of fs.readdirSync('dist', { recursive: true })) if (f.endsWith('.d.ts') && /Array<Array/.test(fs.readFileSync('dist/' + f, 'utf8'))) throw new Error(f + ' needs TypeScript 5.7')\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "keywords": ["xgboost", "gradient-boosting", "machine-learning", "decision-trees", "typescript", "shap", "ranking", "classification", "regression"],
+  "devDependencies": { "@types/node": ">=20", "typescript": ">=5.9" }
+}

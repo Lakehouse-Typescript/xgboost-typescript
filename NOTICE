@@ -1,0 +1,15 @@
+xgboost-typescript
+
+This package is a port of XGBoost (https://github.com/dmlc/xgboost) to TypeScript.
+Copyright by the XGBoost Contributors, licensed under the Apache License, Version 2.0.
+The source was translated from C++ and Python and adapted to JavaScript.
+
+src/math/float.ts follows the single precision functions of Arm optimized-routines
+(https://github.com/ARM-software/optimized-routines).
+Copyright (c) Arm Limited, licensed under MIT OR Apache-2.0 WITH LLVM-exception.
+
+src/math/special.ts follows the error and gamma functions of FreeBSD's msun library.
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this software is freely granted, provided that this
+notice is preserved.

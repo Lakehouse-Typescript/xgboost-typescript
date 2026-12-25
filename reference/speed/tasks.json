@@ -1,0 +1,18 @@
+[
+  { "name": "exact trees", "params": { "tree_method": "exact" }, "rounds": 10 },
+  { "name": "approximate trees", "params": { "tree_method": "approx" }, "rounds": 20 },
+  { "name": "loss-guided growth", "params": { "grow_policy": "lossguide", "max_leaves": 255, "max_depth": 0 }, "rounds": 20 },
+  { "name": "depth 14", "params": { "max_depth": 14 }, "rounds": 10 },
+  { "name": "sampled rows and columns", "params": { "subsample": 0.7, "colsample_bynode": 0.5 }, "rounds": 30 },
+  { "name": "random forest", "params": { "num_parallel_tree": 50, "subsample": 0.8, "colsample_bynode": 0.8, "learning_rate": 1 }, "rounds": 1 },
+  { "name": "dropout", "params": { "booster": "dart", "rate_drop": 0.1 }, "rounds": 30 },
+  { "name": "monotone constraints", "params": { "monotone_constraints": "(1,0,0,1)" }, "rounds": 30 },
+  { "name": "eight classes", "params": { "objective": "multi:softprob", "num_class": 8 }, "label": "classes", "rounds": 10 },
+  { "name": "three targets", "params": {}, "label": "targets", "rounds": 20 },
+  { "name": "vector leaves", "params": { "multi_strategy": "multi_output_tree" }, "label": "targets", "rounds": 20 },
+  { "name": "quantiles", "params": { "objective": "reg:quantileerror", "quantile_alpha": [0.1, 0.5, 0.9] }, "rounds": 20 },
+  { "name": "ranking", "params": { "objective": "rank:ndcg" }, "label": "classes", "group": 50, "rounds": 20 },
+  { "name": "categories", "params": {}, "data": "categories", "rounds": 30 },
+  { "name": "30,000 sparse columns", "params": {}, "data": "sparse", "rounds": 10 },
+  { "name": "linear model", "params": { "booster": "gblinear" }, "rounds": 50 }
+]
