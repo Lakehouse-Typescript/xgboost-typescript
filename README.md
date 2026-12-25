@@ -435,6 +435,24 @@ example, `maxDepth: 0, maxLeaves: 16` lets gain guide the shape within
 sixteen leaves. `maxLeaves: 0, maxDepth: 4` keeps the depth ceiling.
 The exact tree method requires a positive depth.
 
+## Keep feature order across a save and load
+
+The UBJ bytes carry the feature order and category vocabulary. Set the policy for new categories when loading the estimator. Object rows can provide keys in either order. For positional inputs follow `featureNames`.
+
+```ts
+import assert from 'node:assert/strict';
+import { XGBRegressor } from 'xgboost-typescript';
+
+const model = new XGBRegressor({ featureNames: ['city', 'size'], minChildWeight: 0 });
+model.fit([{ city: 'Hue', size: 50 }, { city: 'Hanoi', size: 80 }], [110, 240]);
+const bytes = model.save();
+const restored = XGBRegressor.load(bytes, { unknownCategories: 'missing' });
+assert.deepEqual(restored.featureNames, ['city', 'size']);
+assert.deepEqual(restored.categories, [['Hanoi', 'Hue'], null]);
+assert.deepEqual(restored.predict([{ size: 50, city: 'Hue' }]), model.predict([{ city: 'Hue', size: 50 }]));
+console.log(restored.featureNames, restored.categories);
+```
+
 ## License
 
 Apache-2.0. A port of [XGBoost](https://github.com/dmlc/xgboost) by the XGBoost contributors, see `NOTICE`.
