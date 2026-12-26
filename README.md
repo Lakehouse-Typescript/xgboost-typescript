@@ -1,10 +1,8 @@
-# xgboost-typescript
+# XGBoost TypeScript — Gradient-boosted trees in JavaScript
 
-Node.js 20+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+Train and explain gradient-boosted trees in TypeScript and run XGBoost models in Node.js and browsers. Train in Python and predict in TypeScript, or export a model from TypeScript for use in Python.
 
-Train gradient-boosted trees, explain predictions, and load XGBoost model files
-in Node.js and the browser. Train in Python and predict in TypeScript, or
-export your TypeScript model for use in Python.
+Node.js 20+ · [`xgboost-typescript` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
 [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/FEATURES.md) · [Python models](#use-a-model-from-python) · [Training](#train-with-more-control) · [Runtimes](#runtimes) · [License](#license)
 

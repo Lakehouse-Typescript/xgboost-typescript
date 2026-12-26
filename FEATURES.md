@@ -1,4 +1,6 @@
-# XGBoost features
+# XGBoost TypeScript features
+
+[Quick start](README.md#quick-start) · [xgboost-typescript](README.md)
 
 ## Train models
 
