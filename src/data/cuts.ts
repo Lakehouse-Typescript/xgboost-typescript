@@ -124,8 +124,11 @@ export function findNegativeZeros(m: FeatureMatrix, begin: number, end: number, 
   }
 }
 
-/** Sketch of a numerical column, or the largest category so far. */
-type ColumnState = QuantileSketch | number;
+/** Empty numerical columns get the same upper boundary as an empty summary. */
+const EMPTY_CUTS = [cutAbove(0)] as const;
+
+/** A sketch, the final cuts for at most one value, or the largest category so far. */
+type ColumnState = QuantileSketch | readonly number[] | number;
 
 /** Sketches the columns from `begin` to `end` on rows that come in any number of parts. */
 export class Sketcher {
@@ -137,7 +140,10 @@ export class Sketcher {
     this.begin = begin;
     this.maxBins = maxBins;
     for (let f = begin; f < end; ++f) {
-      this.columns.push(isCat !== null && isCat[f] ? 0 : new QuantileSketch(sizes[f]!, maxBins, !weighted && !signedZero[f]));
+      const n = sizes[f]!;
+      if (isCat?.[f]) this.columns.push(0);
+      else if (n <= 1) this.columns.push(EMPTY_CUTS);
+      else this.columns.push(new QuantileSketch(n, maxBins, !weighted && !signedZero[f]));
     }
   }
 
@@ -148,7 +154,7 @@ export class Sketcher {
   }
 
   finish(): ColumnCuts[] {
-    return this.columns.map((s) => (typeof s === 'number' ? s : columnCuts(s, this.maxBins)));
+    return this.columns.map((s) => (s instanceof QuantileSketch ? columnCuts(s, this.maxBins) : s));
   }
 
   private pushSparse({ nRow, indptr, indices, values }: SparseMatrix, weights: Float32Array | null): void {
@@ -161,12 +167,13 @@ export class Sketcher {
         if (c >= columns.length) break;
         const v = values[j]!;
         const s = columns[c]!;
-        if (typeof s !== 'number') {
-          s.push(v, w);
-          continue;
+        if (s instanceof QuantileSketch) s.push(v, w);
+        else if (typeof s === 'number') {
+          checkCategory(v);
+          if (v > s) columns[c] = Math.trunc(v);
+        } else if (w !== 0) {
+          columns[c] = [cutAbove(v)];
         }
-        checkCategory(v);
-        if (v > s) columns[c] = Math.trunc(v);
       }
     }
   }
@@ -180,8 +187,17 @@ export class Sketcher {
       for (let c = 0; c < columns.length; ++c) {
         const s = columns[c]!;
         let p = b * nCol + begin + c;
-        if (typeof s !== 'number') {
+        if (s instanceof QuantileSketch) {
           s.pushStrided(values, p, nCol, n, weights, b);
+          continue;
+        }
+        if (typeof s !== 'number') {
+          for (let i = 0; i < n; ++i, p += nCol) {
+            const v = values[p]!;
+            if (v !== v) continue;
+            if (weights?.[b + i] !== 0) columns[c] = [cutAbove(v)];
+            break;
+          }
           continue;
         }
         let most = s;
@@ -239,6 +255,9 @@ function sketchSorted({ colPtr, row, value }: ColumnMatrix, f: number, isCat: Ui
     for (let i = b; i < e; ++i) checkCategory(value[i]!);
     return e > b ? Math.trunc(value[e - 1]!) : 0;
   }
+  if (e === b) return EMPTY_CUTS;
+  // The sorted sketch retains even a zero-weight singleton.
+  if (e === b + 1) return [cutAbove(value[b]!)];
   const s = new QuantileSketch(e - b, maxBins, false);
   s.pushSorted(value, row, b, e, weights, maxBins);
   return columnCuts(s, maxBins);

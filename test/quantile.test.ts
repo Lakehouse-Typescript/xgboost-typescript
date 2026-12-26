@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { datasetOf } from '../src/api/dmatrix.ts';
+import { sketchCutsSorted } from '../src/data/cuts.ts';
 import {
   Booster,
   cv,
@@ -16,6 +17,7 @@ import {
   type Params,
 } from '../src/index.ts';
 import { limits } from '../src/threads/pool.ts';
+import { cutAbove } from '../src/tree/quantile.ts';
 import { failure, numbers } from './support/data.ts';
 
 interface Table {
@@ -86,6 +88,39 @@ async function warnings(work: () => unknown): Promise<string[]> {
 }
 
 describe('bins in place of values', () => {
+  test('empty and singleton columns keep their cuts across layouts and batches', async () => {
+    const n = 4097;
+    const m = 6;
+    const x = new Float32Array(n * m).fill(NaN);
+    x[1] = -0;
+    x[2] = 9;
+    x[3] = 2;
+    x[(n - 1) * m + 4] = -3;
+    x[(n - 1) * m + 5] = 7;
+    const t: Table = {
+      x, n, m, label: Array(n).fill(0), weight: Array(n).fill(1), types: ['q', 'q', 'q', 'c', 'q', 'q'],
+    };
+    t.weight[0] = 0;
+    const options = { featureTypes: t.types, weight: t.weight };
+    const expected = {
+      ptrs: Uint32Array.of(0, 1, 2, 3, 6, 7, 8),
+      values: Float32Array.of(cutAbove(0), cutAbove(0), cutAbove(0), 0, 1, 2, cutAbove(-3), cutAbove(7)),
+      hasCategorical: true,
+    };
+    for (const sparse of [false, true]) {
+      const input = sparse ? csr(t) : whole(t);
+      const batch = await QuantileDMatrix.fromBatches(() => split(t, 4096, sparse), { featureTypes: t.types });
+      for (const d of [new DMatrix(input, options), new QuantileDMatrix(input, options), batch]) {
+        assert.deepEqual(datasetOf(d).cuts(256), expected);
+      }
+      const d = datasetOf(new DMatrix(input, options));
+      const sorted = sketchCutsSorted(d.sortedColumns(), d.isCat, d.weights!, 256);
+      const values = expected.values.slice();
+      values[2] = cutAbove(9);
+      assert.deepEqual(sorted, { ...expected, values });
+    }
+  });
+
   for (const missing of [0, 0.3, 0.9]) {
     test(`models are the same with ${missing * 100}% of the values missing`, async () => {
       const [a, b] = [table(1200, missing), table(300, missing, 2)];
