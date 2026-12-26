@@ -42,6 +42,14 @@ console.log(model.predict(visitor)[0]);
 Use `model.predictProba(visitor).toArray()` to see the probabilities in
 `model.classes` order. Text columns become categorical features and `null` is a missing value, both without any preparation.
 
+For two classes, `model.predict(visitor, { threshold: 0.8 })` picks the second class
+only when its probability exceeds 80%. A tie goes to the first class. Use the same
+cutoff for accuracy with `model.score(rows, answers, undefined, { threshold: 0.8 })`.
+The threshold applies to that call only.
+
+With `binary:logitraw`, omitting the threshold follows Python XGBoost and compares
+the raw margin to 0.5. Pass `{ threshold: 0.5 }` to compare the probability to 0.5.
+
 ## Use a model from Python
 
 Save the model in Python with `booster.save_model("model.ubj")` or `classifier.save_model("model.json")`
@@ -74,6 +82,11 @@ const file = new XGBClassifier({ minChildWeight: 0 }).fit([[1], [2], [3], [4]], 
 const model = XGBClassifier.load(file, { classes: ['no', 'yes'] });
 model.predict([[1], [4]]); // ['no', 'yes']
 ```
+
+`XGBClassifier` predicts one label per row. Class names must be distinct and
+all strings, all booleans or all whole numbers. For a model with several
+independent binary targets, use `Booster.load(file).predict(rows)` to keep
+one output per target.
 
 ## Train with more control
 

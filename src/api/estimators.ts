@@ -104,6 +104,15 @@ export interface EstimatorPredictOptions {
 /** Options of the SHAP values of an estimator. */
 export interface EstimatorContributionOptions extends EstimatorPredictOptions, Pick<ContributionOptions, 'approximate'> {}
 
+/** Options for predicting class labels. */
+export interface ClassifierPredictOptions extends EstimatorPredictOptions {
+  /**
+   * For two classes, choose the second when its probability is strictly above this value in [0, 1].
+   * Omit to follow XGBoost, which compares the raw margin to 0.5 for `binary:logitraw`.
+   */
+  threshold?: number | undefined;
+}
+
 type Shared = Pick<EvalSet<unknown>, 'x' | 'sampleWeight' | 'baseMargin'> & Pick<MetaInfo, 'group' | 'qid'>;
 /** Options of `fit` for all estimators. */
 type AnyFitOptions<Y> = Omit<FitOptions<Y>, 'evalSet'> &
@@ -161,6 +170,7 @@ const EVAL_OPTIONS: Readonly<Record<keyof EvalSet<unknown> | 'group' | 'qid', Ki
 };
 
 const PREDICT_OPTIONS: Readonly<Record<keyof EstimatorPredictOptions, Kind>> = { baseMargin: true, iterationRange: true };
+const CLASS_PREDICT_OPTIONS: Readonly<Record<keyof ClassifierPredictOptions, Kind>> = { ...PREDICT_OPTIONS, threshold: 'number' };
 const CONTRIBUTION_OPTIONS: Readonly<Record<keyof EstimatorContributionOptions, Kind>> = { ...PREDICT_OPTIONS, approximate: 'boolean' };
 /** Everything that the constructor takes. */
 const CONSTRUCTOR: readonly string[] = [...ESTIMATOR_ONLY, ...PARAMETER_NAMES];
@@ -557,15 +567,16 @@ export class XGBRegressor extends XGBModel<RegressionLabels> {
     if (p.length !== values.length) {
       throw invalidData(`\`score\` compares one prediction with every label. The model predicts ${p.length / n} values per row, the labels have ${k}.`);
     }
+    // Center on a row with positive weight. For constant targets every deviation
+    // is then exactly zero, even when decimal weights do not sum exactly.
+    const anchor = weights.reduce((best, w, i) => w > weights[best]! ? i : best, 0);
+    const w = weights.reduce((sum, v) => sum + v, 0);
     let total = 0;
     for (let t = 0; t < k; ++t) {
-      let w = 0;
+      const origin = values[anchor * k + t]!;
       let mean = 0;
-      for (let i = 0; i < n; ++i) {
-        w += weights[i]!;
-        mean += weights[i]! * values[i * k + t]!;
-      }
-      mean /= w;
+      for (let i = 0; i < n; ++i) mean += weights[i]! * (values[i * k + t]! - origin);
+      mean = origin + mean / w;
       let residual = 0;
       let spread = 0;
       for (let i = 0; i < n; ++i) {
@@ -609,7 +620,7 @@ export type ClassLabel = number | string | boolean;
  */
 export class XGBClassifier<L extends ClassLabel = number> extends XGBModel<ArrayLike<L>> {
   protected readonly kind = 'classifier';
-  #labels: L[] = [];
+  #labels: readonly L[] = [];
   /** Objective asked for, and the one the latest `fit` used for its number of classes. */
   #asked: ObjectiveName | undefined;
   #used: ObjectiveName | undefined;
@@ -631,10 +642,20 @@ export class XGBClassifier<L extends ClassLabel = number> extends XGBModel<Array
       throw invalidParam(`\`${objective}\` is no objective for classes. \`XGBClassifier\` works with \`binary:*\` and \`multi:*\`.`);
     }
     super.checkParams(params);
+    if ((params.numTarget ?? 1) > 1) {
+      throw invalidParam('`XGBClassifier` takes one label per row. Use `train` for a `numTarget` above 1.');
+    }
   }
 
   /** Changes parameters. A trained model takes new values over too. `undefined` is the default for the next training. */
   override setParams(params: ClassifierParams): this {
+    if (this.isFitted) {
+      checkClassCount(this.booster, params?.numClass);
+      const objective = params?.objective;
+      if (typeof objective === 'string' && objective.startsWith('multi:') !== this.booster.objective.startsWith('multi:')) {
+        throw invalidParam('The trained model cannot change its objective this way, a new estimator may. Binary and multiclass models have different output shapes.');
+      }
+    }
     super.setParams(params);
     if (params.objective !== undefined) this.#used = undefined;
     return this;
@@ -652,12 +673,15 @@ export class XGBClassifier<L extends ClassLabel = number> extends XGBModel<Array
    * ```
    */
   static load<L extends ClassLabel = number>(model: ModelInput, params: ClassifierLoadParams<L> = {}): XGBClassifier<L> {
-    const { classes, ...rest } = withoutNulls(checkObject(params, [...ESTIMATOR_ONLY, 'classes']));
-    const out = new XGBClassifier<L>(rest);
+    const { classes, ...settings } = withoutNulls(checkObject(params, [...ESTIMATOR_ONLY, 'classes']));
+    const out = new XGBClassifier<L>(settings);
+    // The file defines its output dimensions. Applying overrides here could
+    // turn independent binary targets into a single classification problem.
+    const { numClass, numTarget: _numTarget, ...rest } = settings;
     out.restore(model, rest);
     const { booster } = out;
-    if (!forClasses(booster.objective)) throw invalidModel(`The model has the objective \`${booster.objective}\`, which knows no classes.`);
-    out.#labels = classes === undefined ? savedClasses(booster) : givenClasses(booster, classes);
+    checkClassCount(booster, numClass);
+    out.#labels = Object.freeze(classes === undefined ? savedClasses<L>(booster) : givenClasses(booster, classes));
     booster.attributes.delete(CLASSES_ATTRIBUTE);
     addNotes(booster, classNote(out.#labels));
     return out;
@@ -696,7 +720,7 @@ export class XGBClassifier<L extends ClassLabel = number> extends XGBModel<Array
     if (start === null && found.length === 1) {
       throw invalidData(`Classification needs at least two classes, every label is ${show(found[0])}.`);
     }
-    const labels = start === null ? found : (start.labels as L[]);
+    const labels = start === null ? found : (start.labels as readonly L[]);
     const code = new Map(labels.map((l, i) => [l, i]));
     const encode = (v: ArrayLike<L>): number[] =>
       Array.from(v, (l) => {
@@ -710,26 +734,46 @@ export class XGBClassifier<L extends ClassLabel = number> extends XGBModel<Array
     const params = modelParams(this.params);
     const asked = params.objective === this.#used ? this.#asked : params.objective;
     params.objective = asked;
-    if (labels.length > 2 || (start !== null && start.booster.numClasses > 1)) {
-      if (asked !== 'multi:softmax') params.objective = 'multi:softprob';
-      params.numClass = labels.length;
-    } else if (asked?.startsWith('multi:')) params.numClass ??= 2;
+    if (asked !== 'multi:softmax' && (labels.length > 2 || (start !== null && start.booster.numClasses > 1))) params.objective = 'multi:softprob';
+    // The fitted vocabulary fixes the output width, including a two-class softmax.
+    if (params.objective?.startsWith('multi:')) params.numClass = labels.length;
+    else delete params.numClass;
     if (start !== null) o.xgbModel = start.booster;
     yield* this.rounds(params, x, y, encode, o, this.notes(labels));
-    this.#labels = labels;
+    this.#labels = Object.freeze(labels);
     if (this.params.customObjective === undefined) {
-      this.replaceParams({ ...this.params, objective: params.objective });
+      const fitted = { ...this.params, objective: params.objective };
+      if (fitted.numClass !== undefined) fitted.numClass = this.booster.numClasses;
+      this.replaceParams(fitted);
       this.#asked = asked;
       this.#used = params.objective;
     }
   }
 
-  /** Most likely class of every row. */
-  predict(x: MatrixInput | DMatrix, options: EstimatorPredictOptions = {}): L[] {
+  /** Class of every row, optionally with a probability threshold for two classes. */
+  predict(x: MatrixInput | DMatrix, options: ClassifierPredictOptions = {}): L[] {
+    if (options && typeof options === 'object' && 'threshold' in options) {
+      const { threshold, ...rest } = checkOptions('predict', options, CLASS_PREDICT_OPTIONS, CONSTRUCTOR);
+      if (threshold !== undefined) {
+        if (!(threshold >= 0 && threshold <= 1)) throw invalidParam(`\`threshold\` is a probability in [0, 1], received ${show(threshold)}.`);
+        const labels = this.classes;
+        if (labels.length !== 2) throw invalidParam('`threshold` requires a classifier with two classes.');
+        const p = this.predictProba(x, rest);
+        return Array.from({ length: p.shape[0]! }, (_, i) => labels[p[2 * i + 1]! > threshold ? 1 : 0]!);
+      }
+      options = rest;
+    }
     const p = this.booster.predict(x, this.predictOptions(x, options));
     const labels = this.#labels;
     if (p.shape.length > 1) {
-      return p.rows().map((row) => labels[row.reduce((best, v, i) => (v > row[best]! ? i : best), 0)]!);
+      const k = p.shape[1]!;
+      const out = new Array<L>(p.shape[0]!);
+      for (let i = 0, at = 0; i < out.length; ++i, at += k) {
+        let best = 0;
+        for (let c = 1; c < k; ++c) if (p[at + c]! > p[at + best]!) best = c;
+        out[i] = labels[best]!;
+      }
+      return out;
     }
     if (this.booster.objective === 'multi:softmax') return Array.from(p, (v) => labels[v]!);
     return Array.from(p, (v) => labels[v > 0.5 ? 1 : 0]!);
@@ -753,19 +797,20 @@ export class XGBClassifier<L extends ClassLabel = number> extends XGBModel<Array
   }
 
   /** Share of rows whose predicted class is right. */
-  score(x: MatrixInput | DMatrix, y: ArrayLike<L>, sampleWeight?: ArrayLike<number>): number {
+  score(x: MatrixInput | DMatrix, y: ArrayLike<L>, sampleWeight?: ArrayLike<number>, options: ClassifierPredictOptions = {}): number {
     needLabels(y);
-    const predicted = this.predict(x);
+    const predicted = this.predict(x, options);
     const weights = scoreWeights(predicted.length, y.length, sampleWeight);
     const kind = typeof this.classes[0];
-    const other = Array.from(y).find((l) => typeof l !== kind);
-    if (other !== undefined) throw invalidData(`The classes of the model are of type ${kind}, received the label ${show(other)}.`);
     let right = 0;
     let total = 0;
     predicted.forEach((l, i) => {
+      const actual = y[i];
+      if (typeof actual !== kind) throw invalidData(`The classes of the model are of type ${kind}, received the label ${show(actual)}.`);
+      if (typeof actual === 'number' && !Number.isInteger(actual)) throw invalidData(`Class labels must be whole numbers, received ${show(actual)}.`);
       const w = weights[i]!;
       total += w;
-      if (l === y[i]) right += w;
+      if (l === actual) right += w;
     });
     return right / total;
   }
@@ -780,7 +825,24 @@ export class XGBClassifier<L extends ClassLabel = number> extends XGBModel<Array
 const classNote = (labels: readonly ClassLabel[]): Record<string, string> =>
   labels.every((l, i) => l === i) ? {} : { [CLASSES_ATTRIBUTE]: JSON.stringify(labels) };
 
-const countClasses = (booster: Booster): number => Math.max(2, booster.numClasses, booster.numOutputs);
+function checkClassCount(booster: Booster, numClass: number | undefined): void {
+  if (numClass != null && numClass !== booster.numClasses) {
+    throw invalidParam(`A fitted classifier cannot change \`numClass\` from ${booster.numClasses} to ${show(numClass)}.`);
+  }
+}
+
+function countClasses(booster: Booster): number {
+  const { objective, numClasses, numOutputs } = booster;
+  if (!forClasses(objective)) throw invalidModel(`The model has the objective \`${objective}\`, which knows no classes.`);
+  if (objective.startsWith('multi:')) {
+    if (numClasses < 2 || numClasses !== numOutputs) throw invalidModel('A multiclass classifier needs one output per class and at least two classes.');
+    return numClasses;
+  }
+  if (numOutputs !== 1) {
+    throw invalidModel('`XGBClassifier` expects one label per row. Use `Booster.load` to predict several independent targets.');
+  }
+  return 2;
+}
 
 function givenClasses<L extends ClassLabel>(booster: Booster, classes: readonly L[]): L[] {
   const n = countClasses(booster);
@@ -797,7 +859,14 @@ function savedClasses<L extends ClassLabel>(booster: Booster): L[] {
   const note = booster.attributes.get(CLASSES_ATTRIBUTE);
   if (note === undefined) return Array.from({ length: n }, (_, i) => i as L);
   const labels = readNote(CLASSES_ATTRIBUTE, note);
-  if (!Array.isArray(labels) || labels.length !== n) throw invalidModel(`The attribute "${CLASSES_ATTRIBUTE}" does not list the ${n} classes of the model.`);
+  if (!Array.isArray(labels) || labels.length !== n || new Set(labels).size !== n) {
+    throw invalidModel(`The attribute "${CLASSES_ATTRIBUTE}" must list ${n} distinct classes.`);
+  }
+  try {
+    checkLabels(labels);
+  } catch (e) {
+    throw invalidModel(`Invalid attribute "${CLASSES_ATTRIBUTE}": ${(e as Error).message}`, e);
+  }
   return labels as L[];
 }
 
@@ -808,19 +877,13 @@ function startingPoint(model: NonNullable<FitOptions<unknown>['xgbModel']>): { b
   return { booster, labels: savedClasses(booster) };
 }
 
-function checkLabels(labels: readonly unknown[]): void {
-  const kinds = [...new Set(labels.map((l) => typeof l))];
-  if (kinds.length > 1) throw invalidData(`Class labels are all numbers, all strings or all booleans, received ${kinds.join(' and ')}.`);
-}
+const SINGLE_LABEL = 'The classifier takes one label per row. For several labels per row use `train` with `binary:logistic`.';
 
-function distinctLabels<L extends ClassLabel>(y: ArrayLike<L>): L[] {
-  const single = 'The classifier takes one label per row. For several labels per row use `train` with `binary:logistic`.';
-  if (typeof y !== 'object' || y === null || typeof y.length !== 'number') throw invalidData(single);
-  const labels = [...new Set(Array.from(y))];
-  if (labels.length === 0) throw invalidData('`y` is empty.');
-  checkLabels(labels);
+function checkLabels(labels: readonly unknown[]): void {
+  const kinds = [...new Set(Array.from(labels, (l) => typeof l))];
+  if (kinds.length > 1) throw invalidData(`Class labels are all numbers, all strings or all booleans, received ${kinds.join(' and ')}.`);
   const kind = typeof labels[0];
-  if (kind === 'object') throw invalidData(single);
+  if (kind === 'object') throw invalidData(SINGLE_LABEL);
   if (kind !== 'string' && kind !== 'number' && kind !== 'boolean') {
     throw invalidData(`Class labels are numbers, strings or booleans, received ${kind}.`);
   }
@@ -828,6 +891,13 @@ function distinctLabels<L extends ClassLabel>(y: ArrayLike<L>): L[] {
   if (broken !== undefined) {
     throw invalidData(`Numbers that stand for classes are whole, received ${broken}. \`XGBRegressor\` predicts continuous values.`);
   }
+}
+
+function distinctLabels<L extends ClassLabel>(y: ArrayLike<L>): L[] {
+  if (typeof y !== 'object' || y === null || typeof y.length !== 'number') throw invalidData(SINGLE_LABEL);
+  const labels = [...new Set(Array.from(y))];
+  if (labels.length === 0) throw invalidData('`y` is empty.');
+  checkLabels(labels);
   return labels.sort((a, b) => (typeof a === 'string' ? byCodePoint(a, b as string) : Number(a) - Number(b)));
 }
 
@@ -955,7 +1025,7 @@ export class XGBRanker extends XGBModel<ArrayLike<number>> {
     const data = this.booster.read(x, this.predictOptions(x, {})).set({ label: y, group, qid });
     const best = this.bestIteration;
     const { booster } = this;
-    const model = best !== undefined && best + 1 < booster.numBoostedRounds ? booster.slice(0, best + 1) : booster;
+    const model = booster.type !== 'gblinear' && best !== undefined && best + 1 < booster.numBoostedRounds ? booster.slice(0, best + 1) : booster;
     return Object.values(model.evaluate(data, this.params.customMetrics)).at(-1)!;
   }
 }

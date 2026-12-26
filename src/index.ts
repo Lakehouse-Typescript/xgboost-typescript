@@ -41,6 +41,7 @@ export {
   XGBRegressor,
   type ClassifierLoadParams,
   type ClassifierParams,
+  type ClassifierPredictOptions,
   type ClassLabel,
   type EstimatorContributionOptions,
   type EstimatorParams,

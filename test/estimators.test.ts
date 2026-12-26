@@ -176,6 +176,17 @@ describe('XGBRegressor', () => {
     assert.throws(() => quantiles.score(x, y), failure('ERR_INVALID_DATA', /predicts 2 values per row, the labels have 1/));
   });
 
+  test('decimal weights keep constant targets at zero variance', () => {
+    const rows = [[0], [1], [2], [3]];
+    const weights = [0, 0.1, 0.2, 0.3];
+    const m = new XGBRegressor({ nEstimators: 0, baseScore: 1 }).fit(rows, [0, 1, 2, 3]);
+    assert.equal(m.score(rows, [99, 3, 3, 3], weights), 0);
+    assert.equal(m.score(rows, [99, 1, 1, 1], weights), 1);
+    const targets = [[99, 99], [3, 1], [3, 1], [3, 1]];
+    const both = new XGBRegressor({ nEstimators: 0, baseScore: [1, 1] }).fit(rows, targets);
+    assert.equal(both.score(rows, targets, weights), 0.5);
+  });
+
   test('stops early on an own metric', () => {
     const own = { nEstimators: 20, earlyStoppingRounds: 2, customMetrics: { flat: () => 1 } };
     const options = { evalSet: [{ x, y }] };
@@ -223,6 +234,60 @@ describe('XGBClassifier', () => {
     assert.equal(p.get(0, 1), m.booster.predict(x)[0]);
     const soft = new XGBClassifier<string>({ objective: 'multi:softmax', nEstimators: 5 }).fit(x, names);
     assert.ok(Math.abs(soft.predictProba(x).row(0).reduce((a, v) => a + v) - 1) < 1e-6);
+  });
+
+  test('an explicit threshold uses probabilities and keeps the first class on ties', () => {
+    const rows = [[0], [1], [2], [3]];
+    const labels = ['no', 'no', 'yes', 'yes'];
+    const baseMargin = [-0.1, 0, 0.1, 0.5];
+    const raw = new XGBClassifier<string>({ objective: 'binary:logitraw', nEstimators: 0 }).fit(rows, labels);
+    for (const m of [raw, XGBClassifier.load<string>(raw.save()), XGBClassifier.load<string>(raw.save('json'))]) {
+      assert.deepEqual(m.predict(rows, { baseMargin }), ['no', 'no', 'no', 'no']);
+      assert.deepEqual(m.predict(rows, { baseMargin, threshold: 0.5 }), labels);
+      assert.equal(m.score(rows, labels, [1, 2, 3, 4], { baseMargin, threshold: 0.5 }), 1);
+      const data = new DMatrix(rows, { baseMargin });
+      const p = m.predictProba(data);
+      for (const threshold of [0, p.get(2, 1)!, 0.6, 1]) {
+        assert.deepEqual(m.predict(data, { threshold }), p.toArray().map((row) => row[1]! > threshold ? 'yes' : 'no'));
+      }
+    }
+    for (const threshold of [-1, 1.1, NaN, Infinity, '0.5' as never]) {
+      assert.throws(() => raw.predict(rows, { threshold }), failure('ERR_INVALID_PARAMETER', /threshold/));
+    }
+    const multi = new XGBClassifier<string>({ nEstimators: 1 }).fit(x, names);
+    assert.throws(() => multi.predict(x, { threshold: 0.5 }), failure('ERR_INVALID_PARAMETER', /two classes/));
+    assert.throws(() => raw.predictProba(rows, { threshold: 0.5 } as object), failure('ERR_INVALID_PARAMETER', /threshold/));
+  });
+
+  test('two labels determine the output width even with explicit multiclass parameters', () => {
+    for (const objective of ['multi:softprob', 'multi:softmax'] as const) {
+      const m = new XGBClassifier({ objective, numClass: 5, nEstimators: 2 }).fit(x, label);
+      assert.equal(m.params.numClass, 2);
+      assert.deepEqual(m.predictProba(x).shape, [x.length, 2]);
+      assert.deepEqual(XGBClassifier.load(m.save(), { numClass: m.params.numClass }).classes, [0, 1]);
+      assert.deepEqual(m.predict(x, { threshold: 0.4 }), m.predictProba(x).toArray().map((r) => Number(r[1]! > 0.4)));
+      const before = m.save();
+      assert.throws(() => m.setParams({ objective: 'binary:logitraw' }), failure('ERR_INVALID_PARAMETER', /objective/));
+      assert.deepEqual(m.save(), before);
+    }
+    const binary = new XGBClassifier({ nEstimators: 1 }).fit(x, label);
+    const before = binary.save();
+    assert.throws(() => binary.setParams({ numClass: 5 }), failure('ERR_INVALID_PARAMETER', /numClass/));
+    assert.throws(() => XGBClassifier.load(before, { numClass: 5 }), failure('ERR_INVALID_PARAMETER', /numClass/));
+    assert.deepEqual(binary.save(), before);
+  });
+
+  test('independent targets are never decoded as competing classes', () => {
+    const data = new DMatrix(x, { label: label.map((v) => [v, 1 - v, v]) });
+    const { booster } = train({ objective: 'binary:logistic' }, data, { numBoostRound: 2 });
+    const wrong = failure('ERR_INVALID_MODEL', /one label per row.*Booster/);
+    for (const file of [booster.save(), booster.save('json')]) {
+      assert.deepEqual(Booster.load(file).predict(x).shape, [x.length, 3]);
+      assert.throws(() => XGBClassifier.load(file), wrong);
+      assert.throws(() => XGBClassifier.load(file, { classes: ['a', 'b', 'c'] }), wrong);
+      assert.throws(() => new XGBClassifier().fit(x, label, { xgbModel: file }), wrong);
+    }
+    assert.throws(() => new XGBClassifier({ numTarget: 3 }), failure('ERR_INVALID_PARAMETER', /numTarget/));
   });
 
   test('can be trained again with other classes', () => {
@@ -300,10 +365,25 @@ describe('XGBClassifier', () => {
 
   test('refuses files with damaged class lists', () => {
     const { booster } = new XGBClassifier<string>({ nEstimators: 2 }).fit(x, names);
-    for (const text of ['["a"', '["a","b"]', '3']) {
+    for (const text of ['["a"', '["a","b"]', '3', '["a","a","b"]', '[1,2,"a"]', '[null,null,null]', '[1,2,3.5]', '[{}, {}, {}]']) {
       booster.attributes.set('classes', text);
       assert.throws(() => XGBClassifier.load(booster.save()), failure('ERR_INVALID_MODEL', /"classes"/));
+      assert.throws(() => new XGBClassifier().fit(x, label, { xgbModel: booster }), failure('ERR_INVALID_MODEL', /"classes"/));
     }
+  });
+
+  test('class names stay valid through overrides and later predictions', () => {
+    const m = new XGBClassifier({ nEstimators: 1 }).fit(x, label);
+    for (const classes of [[1, 1.5], [0, NaN], [1, Infinity], [0, undefined as never]]) {
+      assert.throws(() => XGBClassifier.load(m.save(), { classes }), failure('ERR_INVALID_DATA', /whole|labels/));
+    }
+    const names = ['z', 'a'];
+    const renamed = XGBClassifier.load(m.save(), { classes: names });
+    names.reverse();
+    assert.throws(() => (renamed.classes as string[]).reverse(), TypeError);
+    assert.deepEqual(renamed.classes, ['z', 'a']);
+    assert.deepEqual(XGBClassifier.load(renamed.save()).classes, renamed.classes);
+    assert.throws(() => m.score(x, label.map((v, i) => i === 1 ? undefined as never : v)), failure('ERR_INVALID_DATA', /label undefined/));
   });
 
   test('checks labels', () => {
@@ -324,6 +404,19 @@ describe('XGBClassifier', () => {
 describe('XGBRanker', () => {
   const qid = x.map((_, i) => Math.floor(i / 10));
   const relevance = y.map((v) => (v > 1 ? 2 : v > 0 ? 1 : 0));
+
+  test('a linear ranker scores its final weights after early stopping', () => {
+    const m = new XGBRanker({
+      booster: 'gblinear', nEstimators: 5, earlyStoppingRounds: 1, verbosity: 0,
+      customMetrics: { flat: () => 1 }, maximize: true,
+    }).fit(x, relevance, { qid, evalSet: [{ x, y: relevance, qid }] });
+    assert.equal(m.bestIteration, 0);
+    assert.equal(m.booster.numBoostedRounds, 2);
+    assert.equal(m.score(x, relevance, { qid }), 1);
+    const restored = XGBRanker.load(m.save());
+    const scores = restored.booster.evaluate(new DMatrix(x, { label: relevance, qid }));
+    assert.equal(restored.score(x, relevance, { qid }), Object.values(scores).at(-1));
+  });
 
   test('learns the order within queries', () => {
     const m = new XGBRanker({ nEstimators: 20 }).fit(x, relevance, { qid });
