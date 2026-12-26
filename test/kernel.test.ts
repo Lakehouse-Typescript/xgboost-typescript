@@ -186,6 +186,19 @@ describe('predictions and SHAP values of the kernels equal the plain loops', () 
   }
 });
 
+test('numeric trees trained without missing values route new NaNs like single rows', () => {
+  const booster = Booster.load(model({ maxDepth: 6 }, 4, 0), { nthread: 1 });
+  const next = numbers(17);
+  // Enough rows for the kernel and a final block of one.
+  const rows = Array.from({ length: 4097 }, (_, i) => Array.from({ length: 4 }, (_, j) => (i & (1 << j) ? NaN : next())));
+  const margins = () => booster.predict(rows, { outputMargin: true });
+  const leaves = () => booster.predictLeaf(rows);
+  const all = margins();
+  assert.deepEqual(all, without(margins));
+  assert.deepEqual(leaves(), without(leaves));
+  for (const i of [0, 1, 2, 4, 8, 15, 255, 256, 4096]) assert.equal(all[i], booster.predict([rows[i]!], { outputMargin: true })[0]);
+});
+
 test('categories pass the kernel like single rows', () => {
   const next = numbers(8);
   const table = (rows: number, codes: number): (number | null)[][] =>

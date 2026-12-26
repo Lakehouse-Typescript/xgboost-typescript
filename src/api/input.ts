@@ -178,7 +178,7 @@ function checkCodes(m: FeatureMatrix, types: readonly FeatureType[]): void {
 
 function parseNumeric(input: RowsInput | DenseInput | SparseInput, o: ParseOptions): ParsedMatrix {
   const matrix = Array.isArray(input)
-    ? fromRows(input as RowsInput, o.missing)
+    ? fromRows(input as RowsInput, o)
     : !isObject(input) || !('shape' in input)
       ? unknownInput()
       : 'format' in input || 'indptr' in input
@@ -255,8 +255,11 @@ function toFloats(source: ArrayLike<unknown>, o: ParseOptions, where: (i: number
   return values;
 }
 
-function fromRows(rows: RowsInput, missing: number): FeatureMatrix {
-  const nCol = rows[0]?.length ?? 0;
+function fromRows(rows: RowsInput, { missing, borrow }: ParseOptions): FeatureMatrix {
+  const first = rows[0];
+  const nCol = first?.length ?? 0;
+  // A single typed row is already a contiguous matrix when no marker needs replacing.
+  if (borrow && rows.length === 1 && first instanceof Float32Array && Number.isNaN(missing)) return dense(first, 1, nCol);
   const values = new Float32Array(rows.length * nCol);
   for (let r = 0; r < rows.length; ++r) {
     const row = rows[r]!;

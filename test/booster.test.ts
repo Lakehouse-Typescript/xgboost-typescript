@@ -245,6 +245,43 @@ describe('predictions', () => {
     rows.forEach((r, i) => assert.equal(booster.predict([r])[0], all[i]));
   });
 
+  test('one margin rounds each weighted tree like a batch with the same range and base margin', () => {
+    const { booster } = train({ booster: 'dart', rateDrop: 0.5, seed: 7 }, matrix(), { numBoostRound: 14 });
+    const rows = x.map((row, i) => (i % 3 ? row : [NaN, row[1]!, NaN]));
+    const baseMargin = rows.map((_, i) => i / 7 - 1);
+    const options = { iterationRange: [2, 13] as const, outputMargin: true };
+    const all = booster.predict(rows, { ...options, baseMargin });
+    rows.forEach((row, i) => {
+      assert.equal(booster.predict([row], { ...options, baseMargin: [baseMargin[i]!] })[0], all[i]);
+    });
+  });
+
+  test('repeated splits on one feature explain the whole difference from the mean', () => {
+    const rows = Array.from({ length: 256 }, (_, i) => [i % 32]);
+    const label = rows.map(([v]) => Math.sin(v! / 3));
+    const { booster } = train({ maxDepth: 6 }, new DMatrix(rows, { label }), { numBoostRound: 1 });
+    const input = [[NaN], [0], [31], [12], [NaN], [17]];
+    const values = booster.predict(input);
+    const parts = booster.predictContributions(input);
+    const pairs = booster.predictInteractions(input);
+    values.forEach((value, i) => {
+      assert.ok(Math.abs(value - parts[2 * i + 1]! - parts[2 * i]!) < 1e-5);
+      assert.equal(pairs[4 * i], parts[2 * i]);
+    });
+  });
+
+  test('a typed row respects its offset and missing marker without changing the input', () => {
+    const data = Float32Array.of(Infinity, 0, 0.5, -1, Infinity);
+    const row = data.subarray(1, 4);
+    const owned = new DMatrix([row]);
+    assert.deepEqual(plain.predict([row], { missing: 0 }), plain.predict([[NaN, 0.5, -1]]));
+    assert.equal(row[0], 0);
+    const first = plain.predict([row]);
+    row.fill(7);
+    assert.deepEqual(plain.predict(owned), first);
+    assert.deepEqual(plain.predict([row]), plain.predict([[7, 7, 7]]));
+  });
+
   test('leave the data of the caller alone', () => {
     const rows = 100;
     const data = Float32Array.from({ length: rows * 3 }, (_, i) => (i * 37) % 11);

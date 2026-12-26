@@ -136,10 +136,12 @@ const FEWEST_ROWS = 16;
 export function answerTogether(q: Question, data: Dataset, perRow: number, margins: Float32Array | null): Float32Array | null {
   const { nRow } = data;
   const [perTree, perNode, fewest] = COSTS[q.kind];
+  if (nRow < fewest * limits.prepare) return null;
+  let nodes = 0;
+  if (perNode > 0) for (let i = q.begin; i < q.end; ++i) nodes += q.forest.trees[i]!.numNodes;
+  const size = threads(nRow * (perTree * (q.end - q.begin) + perNode * nodes), true);
+  if (size === 1 || nRow < size * FEWEST_ROWS) return null;
   const trees = q.forest.trees.slice(q.begin, q.end);
-  const nodes = perNode === 0 ? 0 : trees.reduce((n, t) => n + t.numNodes, 0);
-  const size = threads(nRow * (perTree * trees.length + perNode * nodes), true);
-  if (size === 1 || nRow < Math.max(size * FEWEST_ROWS, fewest * limits.prepare)) return null;
   const { kind, state, recode, columns, forest } = q;
   const { baseMargin } = data;
   const out = margins === null ? sharedFloat32(nRow * perRow) : toShared(margins);

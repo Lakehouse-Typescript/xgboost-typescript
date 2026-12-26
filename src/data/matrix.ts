@@ -67,27 +67,25 @@ export interface ColumnMatrix {
 
 /** Number of values other than NaN. Infinity is rejected. */
 export function countPresent(values: Float32Array): number {
-  // Zero times a finite number is zero, and the sum stays zero. Four sums run side by side.
-  let a = 0;
-  let b = 0;
-  let c = 0;
-  let d = 0;
-  let i = 0;
-  for (; i + 3 < values.length; i += 4) {
-    a += values[i]! * 0;
-    b += values[i + 1]! * 0;
-    c += values[i + 2]! * 0;
-    d += values[i + 3]! * 0;
-  }
-  for (; i < values.length; ++i) a += values[i]! * 0;
-  if (a + b + c + d === 0) return values.length;
+  // With the sign bit removed, finite floats come before infinity and all NaNs after it.
+  // Count four at a time without branching on missing values or scanning the array again.
+  const bits = new Uint32Array(values.buffer, values.byteOffset, values.length);
+  const inf = 0x7f800000;
+  const invalid = () => invalidData('The data contains `Infinity` or a value beyond single precision. Set `missing` when it marks missing values.');
   let n = 0;
-  for (i = 0; i < values.length; ++i) {
-    const v = values[i]!;
-    if (v === v) ++n;
-    if (v === Infinity || v === -Infinity) {
-      throw invalidData('The data contains `Infinity` or a value beyond single precision. Set `missing` when it marks missing values.');
-    }
+  let i = 0;
+  for (; i + 3 < bits.length; i += 4) {
+    const a = bits[i]! & 0x7fffffff;
+    const b = bits[i + 1]! & 0x7fffffff;
+    const c = bits[i + 2]! & 0x7fffffff;
+    const d = bits[i + 3]! & 0x7fffffff;
+    if (a === inf || b === inf || c === inf || d === inf) throw invalid();
+    n += Number(a < inf) + Number(b < inf) + Number(c < inf) + Number(d < inf);
+  }
+  for (; i < bits.length; ++i) {
+    const v = bits[i]! & 0x7fffffff;
+    if (v === inf) throw invalid();
+    n += Number(v < inf);
   }
   return n;
 }

@@ -129,8 +129,6 @@ class PreparedTree implements Tables {
   private readonly threshold: Float32Array;
   private readonly flags: Uint8Array;
   private readonly children: Int32Array;
-  /** 1 for edges where the row followed all splits on the feature so far. */
-  private readonly follows: Uint8Array;
   private pairwise: { readonly steps: Steps; readonly cells: Int32Array } | null = null;
 
   constructor(tree: RegTree, target: number) {
@@ -147,7 +145,6 @@ class PreparedTree implements Tables {
     this.on = new Int32Array(edges);
     this.off = new Int32Array(edges);
     this.leaf = new Float32Array(edges);
-    this.follows = new Uint8Array(edges);
 
     const edgeOf = new Int32Array(tree.numNodes);
     /** Share of the cover that reaches a node. */
@@ -217,26 +214,27 @@ class PreparedTree implements Tables {
 
   /** Follows a row through the tree and selects the factors of all edges. */
   choose(x: Float32Array, at: number, chosen: Int32Array): void {
-    const { node, feature, threshold, flags, children, previous, follows, on, off } = this;
+    const { node, feature, threshold, flags, children, previous, on, off } = this;
     for (let i = 0; i < node.length; ++i) {
+      // Both edges split on the same feature. Its earlier edge has a unique
+      // "on" factor, so the choices already tell us if the row followed it.
+      const l = children[2 * i]!;
+      const r = children[2 * i + 1]!;
+      const before = previous[l]!;
+      if (before >= 0 && chosen[before] !== on[before]) {
+        chosen[l] = chosen[r] = STILL_OFF;
+        continue;
+      }
       const v = x[at + feature[i]!]!;
       const flag = flags[i]!;
       let left: boolean;
       if (v !== v) left = (flag & DEFAULT_LEFT) !== 0;
       else if ((flag & CATEGORICAL) === 0) left = v < threshold[i]!;
       else left = this.tree.next(node[i]!, v) === this.tree.left[node[i]!]!;
-      for (let side = 0; side < 2; ++side) {
-        const e = children[2 * i + side]!;
-        const before = previous[e]!;
-        const taken = left === (side === 0);
-        if (before >= 0 && follows[before] === 0) {
-          follows[e] = 0;
-          chosen[e] = STILL_OFF;
-        } else {
-          follows[e] = taken ? 1 : 0;
-          chosen[e] = taken ? on[e]! : off[e]!;
-        }
-      }
+      const taken = children[2 * i + Number(!left)]!;
+      const skipped = children[2 * i + Number(left)]!;
+      chosen[taken] = on[taken]!;
+      chosen[skipped] = off[skipped]!;
     }
   }
 

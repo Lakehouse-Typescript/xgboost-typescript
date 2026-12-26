@@ -21,6 +21,25 @@ const forms: Record<string, MatrixInput> = {
 };
 
 describe('input formats', () => {
+  test('dense counts distinguish both signs of NaN and infinity in blocks and tails', () => {
+    // Two NaN payloads, signed zeros, subnormal and largest finite values.
+    const bits = Uint32Array.of(0x7fc00001, 0xff800001, 0, 0x80000000, 1, 0xff7fffff, 0x7f7fffff);
+    const values = new Float32Array(bits.buffer);
+    const input = { data: values, shape: [1, values.length] as const };
+    assert.equal(new DMatrix(input).numPresent, 5);
+    for (const sign of [Infinity, -Infinity]) {
+      for (let i = 0; i < values.length; ++i) {
+        const saved = bits[i]!;
+        values[i] = sign;
+        assert.throws(() => new DMatrix(input), /contains `Infinity`/);
+        bits[i] = saved;
+      }
+    }
+    const padded = Float32Array.of(Infinity, ...values, -Infinity);
+    const booster = train({}, new DMatrix(input, { label: [1] }), { numBoostRound: 1 }).booster;
+    assert.deepEqual(booster.predict({ ...input, data: padded.subarray(1, -1) }), booster.predict(input));
+  });
+
   test('all of them give the same model', () => {
     const models = Object.values(forms).map((x) =>
       train({ minChildWeight: 0, maxDepth: 3 }, new DMatrix(x, { label: [1, 2, 3, 4] }), { numBoostRound: 5 }).booster.save('json'),
