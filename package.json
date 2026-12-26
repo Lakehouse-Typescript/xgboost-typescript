@@ -2,6 +2,14 @@
   "name": "xgboost-typescript",
   "version": "0.1.0",
   "description": "XGBoost for TypeScript: train, evaluate, explain and serve gradient boosted trees in Node and the browser, with models that match XGBoost 3.5.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/xgboost-typescript.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/xgboost-typescript#readme",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/xgboost-typescript/issues"
+  },
   "type": "module",
   "license": "Apache-2.0",
   "sideEffects": false,
