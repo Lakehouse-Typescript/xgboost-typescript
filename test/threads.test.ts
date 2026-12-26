@@ -1192,11 +1192,13 @@ describe('programs', () => {
       ['exit', 'One thread does the work: A worker thread has ended.'],
       ['crash', 'One thread does the work: A worker thread has ended.'],
     ];
+    // Each process starts its own team and replacement workers. Run one at a time
+    // so independent failures do not need four teams' peak memory at once.
     for (const [TROUBLE, warning] of troubles) {
-      // Trees, gradients, answers and leaves.
-      const all = [['0', '60'], ['3', '20'], ['4', '5'], ['5', '20']] as const;
-      const got = await Promise.all(all.map(([KIND, UNITS]) => start('trouble', text, { KIND, UNITS, TROUBLE })));
-      assert.deepEqual(got, all.map(() => ({ same: true, soon: 1, later: 3, warnings: [warning] })));
+      for (const [KIND, UNITS] of [['0', '60'], ['3', '20'], ['4', '5'], ['5', '20']] as const) {
+        const got = await start('trouble', text, { KIND, UNITS, TROUBLE });
+        assert.deepEqual(got, { same: true, soon: 1, later: 3, warnings: [warning] }, `${TROUBLE} in kind ${KIND}`);
+      }
     }
   });
 });
