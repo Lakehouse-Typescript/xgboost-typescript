@@ -2,6 +2,7 @@
 import { Categories } from '../data/categories.ts';
 import { countPresent, type FeatureMatrix } from '../data/matrix.ts';
 import { XGBoostError, invalidData, invalidParam, show } from '../errors.ts';
+import { argsortStable } from '../math/sort.ts';
 import type { FeatureType } from '../tree/dump.ts';
 import { warn } from '../warnings.ts';
 import { isArray, notNamed, own, suggestion } from './objects.ts';
@@ -287,62 +288,99 @@ function fromDense(input: DenseInput, o: ParseOptions): FeatureMatrix {
 
 function fromSparse(input: SparseInput, o: ParseOptions): FeatureMatrix {
   const [nRow, nCol] = shapeOf(input.shape);
-  const { format, indptr, indices } = input;
+  const { format, indptr, indices, data: source } = input;
   for (const name of ['indptr', 'indices', 'data'] as const) requireList(`\`${name}\``, input[name]);
   if (format !== 'csr' && format !== 'csc') {
     throw invalidData(`The \`format\` of sparse data is "csr" for compressed rows or "csc" for compressed columns, received ${show(format)}.`);
   }
-  const [major, minor] = format === 'csr' ? [nRow, nCol] : [nCol, nRow];
+  const major = format === 'csr' ? nRow : nCol;
   if (indptr.length !== major + 1) throw invalidData(`\`indptr\` needs ${major + 1} entries, received ${indptr.length}.`);
-  const data = toFloats(input.data, o, (i) => `Entry ${i} of \`data\``);
+  const data = toFloats(source, o, (i) => `Entry ${i} of \`data\``);
   if (indices.length !== data.length) {
     throw invalidData(`\`indices\` and \`data\` differ in length: ${indices.length} and ${data.length}.`);
   }
   if (indptr[0] !== 0 || indptr[major] !== data.length) throw invalidData('`indptr` starts at 0 and ends at the number of values.');
-  const keep = (v: number): boolean => v === v;
-  const rowStart = new Float64Array(nRow + 1);
   for (let m = 0; m < major; ++m) {
-    if (indptr[m + 1]! < indptr[m]!) throw invalidData('`indptr` must not decrease.');
-    for (let j = indptr[m]!; j < indptr[m + 1]!; ++j) {
-      const i = indices[j]!;
-      if (!Number.isInteger(i) || i < 0 || i >= minor) throw invalidData(`The index ${i} lies outside of the shape [${nRow}, ${nCol}].`);
-      if (keep(data[j]!)) ++rowStart[(format === 'csr' ? m : i) + 1]!;
+    const end = indptr[m + 1]!;
+    if (!Number.isInteger(end) || end > data.length) throw invalidData('`indptr` entries must be integer offsets into `data`.');
+    if (end < indptr[m]!) throw invalidData('`indptr` must not decrease.');
+  }
+  const rowStart = new Float64Array(nRow + 1);
+  if (format === 'csr') {
+    const nnz = countPresent(data);
+    const cols = new Uint32Array(nnz);
+    // Sorting can change the values. Keep borrowed input intact.
+    const values = nnz === data.length && data !== source ? data : new Float32Array(nnz);
+    let at = 0;
+    for (let r = 0; r < nRow; ++r) {
+      let sorted = true;
+      let last = -1;
+      for (let j = indptr[r]!, end = indptr[r + 1]!; j < end; ++j) {
+        const i = indices[j]!;
+        if (!Number.isInteger(i) || i < 0 || i >= nCol) throw invalidData(`The index ${i} lies outside of the shape [${nRow}, ${nCol}].`);
+        const v = data[j]!;
+        if (v !== v) continue;
+        if (i <= last) sorted = false;
+        last = i;
+        cols[at] = i;
+        values[at++] = v;
+      }
+      if (!sorted) sortRow(r, rowStart[r]!, at, cols, values);
+      rowStart[r + 1] = at;
     }
+    return { kind: 'csr', nRow, nCol, nnz, indptr: rowStart, indices: cols, values };
+  }
+
+  // Transposing columns already puts each row in order.
+  for (let j = 0; j < data.length; ++j) {
+    const i = indices[j]!;
+    if (!Number.isInteger(i) || i < 0 || i >= nRow) throw invalidData(`The index ${i} lies outside of the shape [${nRow}, ${nCol}].`);
+    if (data[j] === data[j]) ++rowStart[i + 1]!;
   }
   for (let r = 0; r < nRow; ++r) rowStart[r + 1]! += rowStart[r]!;
   const nnz = rowStart[nRow]!;
   const cols = new Uint32Array(nnz);
   const values = new Float32Array(nnz);
   const next = rowStart.slice(0, nRow);
-  for (let m = 0; m < major; ++m) {
-    for (let j = indptr[m]!; j < indptr[m + 1]!; ++j) {
-      if (!keep(data[j]!)) continue;
-      const at = next[format === 'csr' ? m : indices[j]!]!++;
-      cols[at] = format === 'csr' ? indices[j]! : m;
+  for (let c = 0; c < nCol; ++c) {
+    for (let j = indptr[c]!, end = indptr[c + 1]!; j < end; ++j) {
+      if (data[j] !== data[j]) continue;
+      const r = indices[j]!;
+      const at = next[r]!++;
+      if (at > rowStart[r]! && cols[at - 1] === c) throw invalidData(`Row ${r} lists column ${c} twice.`);
+      cols[at] = c;
       values[at] = data[j]!;
     }
   }
-  sortRows(rowStart, cols, values);
   return { kind: 'csr', nRow, nCol, nnz: countPresent(values), indptr: rowStart, indices: cols, values };
 }
 
-/** Sorts the entries of every row by column. */
-function sortRows(indptr: Float64Array, cols: Uint32Array, values: Float32Array): void {
-  for (let r = 0; r + 1 < indptr.length; ++r) {
-    const b = indptr[r]!;
-    const e = indptr[r + 1]!;
-    let sorted = true;
+/** Sort short rows in place. For long rows use a permutation to avoid quadratic work. */
+function sortRow(r: number, b: number, e: number, cols: Uint32Array, values: Float32Array): void {
+  if (e - b <= 32) {
     for (let j = b + 1; j < e; ++j) {
-      if (cols[j]! === cols[j - 1]!) throw invalidData(`Row ${r} lists column ${cols[j]} twice.`);
-      if (cols[j]! < cols[j - 1]!) sorted = false;
+      const col = cols[j]!;
+      const v = values[j]!;
+      let i = j;
+      while (i > b && cols[i - 1]! > col) {
+        cols[i] = cols[i - 1]!;
+        values[i] = values[i - 1]!;
+        --i;
+      }
+      cols[i] = col;
+      values[i] = v;
     }
-    if (sorted) continue;
-    const order = Array.from({ length: e - b }, (_, i) => b + i).sort((x, y) => cols[x]! - cols[y]!);
-    const c = order.map((i) => cols[i]!);
-    const v = order.map((i) => values[i]!);
-    if (c.some((x, i) => i > 0 && x === c[i - 1])) throw invalidData(`Row ${r} lists a column twice.`);
-    cols.set(c, b);
-    values.set(v, b);
+  } else {
+    const c = cols.slice(b, e);
+    const v = values.slice(b, e);
+    const order = argsortStable(c);
+    for (let j = 0; j < order.length; ++j) {
+      cols[b + j] = c[order[j]!]!;
+      values[b + j] = v[order[j]!]!;
+    }
+  }
+  for (let j = b + 1; j < e; ++j) {
+    if (cols[j] === cols[j - 1]) throw invalidData(`Row ${r} lists column ${cols[j]} twice.`);
   }
 }
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { Booster, DMatrix, setWarningHandler, train, type ArrowTableInput, type MatrixInput, type MetaInfo, type SparseInput } from '../src/index.ts';
+import { datasetOf } from '../src/api/dmatrix.ts';
 import { failure, problem } from './support/data.ts';
 
 const rows = [
@@ -25,6 +26,55 @@ describe('input formats', () => {
       train({ minChildWeight: 0, maxDepth: 3 }, new DMatrix(x, { label: [1, 2, 3, 4] }), { numBoostRound: 5 }).booster.save('json'),
     );
     assert.equal(new Set(models).size, 1);
+  });
+
+  test('shuffled sparse rows keep column and value pairs, including signed zeros', () => {
+    const sizes = [0, 2, 8, 32, 33, 129, 0, 1500];
+    const indptr = [0];
+    const sorted: number[] = [];
+    const indices: number[] = [];
+    for (const n of sizes) {
+      const row = Array.from({ length: n }, (_, i) => i * 2);
+      sorted.push(...row);
+      indices.push(...row.reverse());
+      indptr.push(indices.length);
+    }
+    const value = (i: number) => -i / 2;
+    const input = { format: 'csr', shape: [sizes.length, 3000], indptr, indices, data: Float32Array.from(indices, value) } as const;
+    const matrix = datasetOf(new DMatrix(input)).table;
+    assert.equal(matrix.kind, 'csr');
+    assert.deepEqual([...matrix.indptr], indptr);
+    assert.deepEqual([...matrix.indices], sorted);
+    assert.deepEqual([...matrix.values], sorted.map(value));
+    assert.deepEqual([...input.data], indices.map(value));
+    for (const n of [3, 33]) {
+      const repeated = Array.from({ length: n }, (_, i) => i === n - 1 ? 0 : i);
+      const duplicate = { ...input, shape: [1, n], indptr: [0, n], indices: repeated, data: repeated } as const;
+      assert.throws(() => new DMatrix(duplicate), failure('ERR_INVALID_DATA', /Row 0 lists column 0 twice/));
+    }
+  });
+
+  test('sparse prediction leaves borrowed arrays untouched and skips missing entries before sorting', () => {
+    const input = { format: 'csr', shape: [2, 3], indptr: [0, 3, 5], indices: Uint32Array.of(2, 1, 0, 2, 0), data: Float32Array.of(3, 0, 1, 6, 4) } as const;
+    const original = structuredClone(input);
+    const booster = train({ minChildWeight: 0 }, new DMatrix(rows, { label: [1, 2, 3, 4] }), { numBoostRound: 3 }).booster;
+    assert.deepEqual(booster.predict(input), booster.predict(rows.slice(0, 2)));
+    assert.deepEqual(input, original);
+    const sparse = { ...input, indices: [2, 0, 0, 2, 0], data: [3, -99, 1, NaN, 4] };
+    const m = datasetOf(new DMatrix(sparse, { missing: -99 })).table;
+    assert.equal(m.kind, 'csr');
+    assert.deepEqual([...m.indptr], [0, 2, 3]);
+    assert.deepEqual([...m.indices], [0, 2, 0]);
+    assert.deepEqual([...m.values], [1, 3, 4]);
+  });
+
+  test('sparse offsets must be integers in both layouts', () => {
+    for (const format of ['csr', 'csc'] as const) {
+      for (const offset of [NaN, 0.5, 2]) {
+        const bad = { format, shape: [2, 2], indptr: [0, offset, 1], indices: [0], data: [2] } as const;
+        assert.throws(() => new DMatrix(bad), failure('ERR_INVALID_DATA', /indptr/));
+      }
+    }
   });
 
   test('named columns, records and Arrow tables agree', () => {

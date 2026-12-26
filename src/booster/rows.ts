@@ -55,10 +55,12 @@ export class RowReader {
       return;
     }
     if (begin === this.begin && end === this.end) return;
+    const out = this.values;
+    // Only reuse slots that were initialized by the previous load.
+    const previous = this.end - this.begin >= end - begin ? this.begin : -1;
+    fillRows(this.data.data, begin, end, out, this.columns, previous);
     this.begin = begin;
     this.end = end;
-    const out = this.values;
-    fillRows(this.data.data, begin, end, out, this.columns);
     const { recode } = this;
     if (recode === null) return;
     for (let f = 0; f < recode.length; ++f) {

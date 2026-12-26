@@ -210,9 +210,17 @@ export function fillColumns(m: FeatureMatrix, row: Uint32Array, value: Float32Ar
 
 /**
  * Copies the rows from `begin` to `end` into `out`, with NaN for absent values. With a list of `columns` the
- * others may stay as they are.
+ * others may stay as they are. When `previous` is given, `out` already holds at least as many rows
+ * from that offset in this matrix, with missing values still NaN.
  */
-export function fillRows(m: FeatureMatrix | BinnedRows, begin: number, end: number, out: Float32Array, columns: Uint32Array | null = null): void {
+export function fillRows(
+  m: FeatureMatrix | BinnedRows,
+  begin: number,
+  end: number,
+  out: Float32Array,
+  columns: Uint32Array | null = null,
+  previous = -1,
+): void {
   const { nCol } = m;
   if (m.kind === 'dense') {
     out.set(m.values.subarray(begin * nCol, end * nCol));
@@ -228,7 +236,20 @@ export function fillRows(m: FeatureMatrix | BinnedRows, begin: number, end: numb
     }
     return;
   }
-  out.fill(NaN, 0, (end - begin) * nCol);
+  const cells = (end - begin) * nCol;
+  const ptr = m.kind === 'csr' ? m.indptr : m.sparse!.rowPtr;
+  // On very sparse blocks, clear just the slots that the previous block wrote.
+  if (previous >= 0 && (ptr[previous + (end - begin)]! - ptr[previous]!) * 32 < cells) {
+    for (let r = previous, at = 0; at < cells; ++r, at += nCol) {
+      const last = ptr[r + 1]!;
+      if (m.kind === 'csr') {
+        for (let j = ptr[r]!; j < last; ++j) out[at + m.indices[j]!] = NaN;
+      } else {
+        const { rowBins, featureOfBin } = m.sparse!;
+        for (let j = ptr[r]!; j < last; ++j) out[at + featureOfBin[rowBins[j]!]!] = NaN;
+      }
+    }
+  } else out.fill(NaN, 0, cells);
   for (let r = begin, at = 0; r < end; ++r, at += nCol) {
     if (m.kind === 'csr') for (let j = m.indptr[r]!; j < m.indptr[r + 1]!; ++j) out[at + m.indices[j]!] = m.values[j]!;
     else {

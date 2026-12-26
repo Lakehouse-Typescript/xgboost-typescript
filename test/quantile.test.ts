@@ -169,6 +169,35 @@ describe('bins in place of values', () => {
     }
   });
 
+  test('sparse predictions clear old values across full and partial blocks', () => {
+    const width = 256;
+    const n = 2 * 256 + 13;
+    const indices: number[] = [];
+    const data: number[] = [];
+    const indptr = [0];
+    const dense = new Float32Array(n * width).fill(NaN);
+    const label = Array.from({ length: n }, (_, r) => {
+      const f = (r + Math.floor(r / 256)) % 4;
+      if (f !== 3) {
+        indices.push(f);
+        data.push(r % 7);
+        dense[r * width + f] = r % 7;
+      }
+      indptr.push(indices.length);
+      return f;
+    });
+    const sparse = { format: 'csr', indptr, indices, data, shape: [n, width] } as const;
+    const plain = new DMatrix(sparse, { label });
+    const quantized = new QuantileDMatrix(sparse, { label });
+    const { booster } = train({ nthread: 1, maxDepth: 3 }, quantized, { numBoostRound: 4 });
+    const expected = new DMatrix({ data: dense, shape: sparse.shape });
+    assert.equal(new Set(booster.predict(expected)).size, 4);
+    for (const matrix of [plain, quantized]) {
+      assert.deepEqual(booster.predict(matrix), booster.predict(expected));
+      assert.deepEqual(booster.predictLeaf(matrix), booster.predictLeaf(expected));
+    }
+  });
+
   test('rows of sparse data stay sparse', () => {
     const next = numbers(8);
     const width = 40;
