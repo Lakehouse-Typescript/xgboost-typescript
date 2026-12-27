@@ -168,7 +168,11 @@ fromPythonParams({ max_depth: 4, eta: 0.1, colsample_bytree: 0.8 }); // { maxDep
 | Columns | `{ columns: { age: [31, 45], city: ['Hue', 'Hanoi'] } }` |
 | Flat array | `{ data: new Float32Array(6), shape: [2, 3] }` |
 | Sparse rows or columns | `{ format: 'csr', indptr, indices, data, shape }` |
-| Arrow table | a `Table` of `apache-arrow` |
+| Arrow table | a `Table` of `apache-arrow`, an `arrow-typescript` table, or a DataFusion record batch |
+
+For decimal fields from `arrow-typescript` and DataFusion, the reader applies the
+field scale to the integer coefficient before converting to a float32 feature.
+For example, a coefficient of `1234n` at scale 2 represents 12.34.
 
 `predict` accepts the same inputs. It matches records, columns and Arrow tables by name, so you can reorder
 columns and include extra ones. Keep every feature key and use `null` for a missing value. Models use

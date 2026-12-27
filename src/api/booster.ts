@@ -497,8 +497,10 @@ export class Booster {
     if (theirs === null) {
       throw new XGBoostError('ERR_FEATURE_MISMATCH', `The model expects the features ${list(own)}, the data has no names.`);
     }
-    const lacking = own.filter((n) => !theirs.includes(n));
-    const extra = theirs.filter((n) => !own.includes(n));
+    const modelNames = new Set(own);
+    const inputNames = new Set(theirs);
+    const lacking = own.filter((n) => !inputNames.has(n));
+    const extra = theirs.filter((n) => !modelNames.has(n));
     const parts = [
       lacking.length > 0 ? `The data lacks ${list(lacking)}.` : '',
       extra.length > 0 ? `The model does not know ${list(extra)}.` : '',

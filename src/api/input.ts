@@ -64,9 +64,9 @@ export interface ArrowTableInput {
   /** Number of rows. */
   readonly numRows: number;
   /** Names of the columns. */
-  readonly schema: { readonly fields: readonly { readonly name: string }[] };
+  readonly schema: { readonly fields: readonly { readonly name: string; readonly type?: unknown }[] };
   /** Column at a position. */
-  getChildAt(index: number): { get(row: number): unknown } | null;
+  getChildAt(index: number): { readonly length?: number; get(row: number): unknown } | null;
 }
 
 /** Everything a {@link DMatrix} can be built from. */
@@ -399,6 +399,26 @@ interface NamedColumns {
   column(name: string): ArrayLike<unknown>;
 }
 
+/** Arrow and DataFusion expose decimal coefficients in the vector and the scale in the field. */
+function decimalScale(type: unknown): number | undefined {
+  let seen: Set<object> | undefined;
+  while (isObject(type)) {
+    const kind = type['kind'];
+    if (typeof kind !== 'string') return;
+    if (/^(?:decimal|Decimal(?:32|64|128|256))$/.test(kind)) {
+      const scale = type['scale'];
+      if (typeof scale !== 'number' || !Number.isSafeInteger(scale)) throw invalidData('Expected an integer Arrow decimal scale.');
+      return scale;
+    }
+    if (kind !== 'Dictionary' && kind !== 'RunEndEncoded') return;
+    seen ??= new Set();
+    if (seen.has(type)) throw invalidData('Cyclic Arrow field type.');
+    seen.add(type);
+    const values = type['values'];
+    type = kind === 'Dictionary' ? type['value'] : isObject(values) ? values['type'] : undefined;
+  }
+}
+
 function namedColumns(input: ColumnsInput | RecordsInput | ArrowTableInput, complete = false): NamedColumns {
   if (Array.isArray(input)) {
     const rows = input as RecordsInput;
@@ -418,10 +438,10 @@ function namedColumns(input: ColumnsInput | RecordsInput | ArrowTableInput, comp
   if ('schema' in input) {
     const table = input as ArrowTableInput;
     const fields: unknown = (table.schema as Partial<ArrowTableInput['schema']> | null)?.fields;
-    if (!Array.isArray(fields) || typeof table.getChildAt !== 'function' || !Number.isSafeInteger(table.numRows) || table.numRows < 0) {
+    if (!Array.isArray(fields) || typeof table.getChildAt !== 'function' || !Number.isSafeInteger(table.numRows) || table.numRows < 0 || table.numRows > 0xffffffff) {
       throw invalidData('An Arrow table has `numRows`, `schema.fields` and the method `getChildAt`.');
     }
-    const names = table.schema.fields.map((f, i) => {
+    const names = Array.from(table.schema.fields, (f, i) => {
       if (typeof f?.name !== 'string') throw invalidData(`Field ${i} of the Arrow table has no name.`);
       return f.name;
     });
@@ -431,9 +451,20 @@ function namedColumns(input: ColumnsInput | RecordsInput | ArrowTableInput, comp
       nRow: table.numRows,
       names,
       column: (n) => {
-        const child = table.getChildAt(position.get(n)!);
+        const index = position.get(n)!;
+        const child = table.getChildAt(index);
         if (typeof child?.get !== 'function') throw invalidData(`The Arrow table has no values for the column "${n}".`);
-        return Array.from({ length: table.numRows }, (_, i) => child.get(i));
+        if (child.length !== undefined && child.length !== table.numRows) {
+          throw invalidData(`Arrow column "${n}" has ${child.length} values, expected ${table.numRows}.`);
+        }
+        const scale = decimalScale(table.schema.fields[index]!.type);
+        if (scale === undefined) return Array.from({ length: table.numRows }, (_, i) => child.get(i));
+        return Array.from({ length: table.numRows }, (_, i) => {
+          const value = child.get(i);
+          if (value === null || value === undefined) return value;
+          if (typeof value !== 'bigint' && !Number.isSafeInteger(value)) throw invalidData(`Expected an integer decimal coefficient in "${n}".`);
+          return Number(`${value}e${-scale}`);
+        });
       },
     };
   }

@@ -323,6 +323,10 @@ describe('predictions', () => {
     assert.throws(() => booster.predict([{ a: 1, b: 2 }, { a: 1 }]), failure('ERR_FEATURE_MISMATCH', /Row 1 lacks the feature "b"/));
     assert.throws(() => booster.predict([[1, 2, 3]]), failure('ERR_FEATURE_MISMATCH', /expects 2 features, the data has 3/));
     assert.throws(() => booster.predict(new DMatrix({ columns: { b: [1], a: [2] } })), failure('ERR_FEATURE_MISMATCH', /expects the order/));
+    assert.throws(
+      () => booster.predict(new DMatrix({ columns: { b: [1], c: [2] } })),
+      failure('ERR_FEATURE_MISMATCH', /data lacks .*a.*model does not know .*c/),
+    );
     assert.throws(() => booster.predict(new DMatrix([[1, 2]])), failure('ERR_FEATURE_MISMATCH', /no names/));
   });
 

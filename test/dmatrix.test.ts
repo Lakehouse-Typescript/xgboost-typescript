@@ -123,6 +123,30 @@ describe('input formats', () => {
       getChildAt: () => assert.fail('read ambiguous column'),
     };
     assert.throws(() => new DMatrix(table, { featureNames: ['id'] }), failure('ERR_INVALID_DATA', /must be unique/));
+    assert.throws(() => new DMatrix({ ...table, schema: { fields: Array(1) } }), failure('ERR_INVALID_DATA', /Field 0/));
+    const short = { ...table, schema: { fields: [{ name: 'x' }] }, getChildAt: () => ({ length: 1, get: () => 5 }) };
+    assert.throws(() => new DMatrix(short), failure('ERR_INVALID_DATA', /has 1 values, expected 3/));
+  });
+
+  test('Arrow decimal coefficients retain their scale in plain and encoded vectors', () => {
+    const decimal = { kind: 'Decimal128', scale: 2 };
+    function column(type: unknown, values: (number | bigint | null)[]) {
+      const matrix = new DMatrix({
+        numRows: values.length,
+        schema: { fields: [{ name: 'price', type }] },
+        getChildAt: () => ({ length: values.length, get: (i) => values[i] }),
+      });
+      return datasetOf(matrix).table.values;
+    }
+    for (const type of [decimal, { kind: 'Dictionary', value: decimal }, { kind: 'RunEndEncoded', values: { type: decimal } }]) {
+      assert.deepEqual(column(type, [1234, -5678n, null]), Float32Array.of(12.34, -56.78, NaN));
+    }
+    assert.deepEqual(column({ kind: 'decimal', scale: -2 }, [5n]), Float32Array.of(500));
+    assert.throws(() => column({ ...decimal, scale: 1.5 }, [1]), failure('ERR_INVALID_DATA', /integer Arrow decimal scale/));
+    assert.throws(() => column(decimal, [1.5]), failure('ERR_INVALID_DATA', /decimal coefficient/));
+    const cycle: { kind: string; value?: unknown } = { kind: 'Dictionary' };
+    cycle.value = cycle;
+    assert.throws(() => column(cycle, [1]), failure('ERR_INVALID_DATA', /Cyclic/));
   });
 
   test('`missing` marks entries', () => {
