@@ -116,6 +116,15 @@ describe('input formats', () => {
     assert.equal(new Set(models).size, 1);
   });
 
+  test('Arrow projections reject ambiguous fields before reading any vectors', () => {
+    const table = {
+      numRows: 3,
+      schema: { fields: [{ name: 'id' }, { name: 'id' }] },
+      getChildAt: () => assert.fail('read ambiguous column'),
+    };
+    assert.throws(() => new DMatrix(table, { featureNames: ['id'] }), failure('ERR_INVALID_DATA', /must be unique/));
+  });
+
   test('`missing` marks entries', () => {
     const d = new DMatrix([[1, -999], [-999, 2]], { missing: -999 });
     assert.equal(d.numPresent, 2);
@@ -214,6 +223,8 @@ describe('input formats', () => {
       [() => new DMatrix([[1, 2]], { featureTypes: ['q'] }), /Expected 2 feature types/],
       [() => new DMatrix([[1, 2]], { featureNames: ['a'] }), /has 2 columns, `featureNames` lists 1/],
       [() => new DMatrix([[1, 2]], { featureNames: ['a', 'a'] }), /must be unique/],
+      [() => new DMatrix([[1]], { featureNames: [undefined as never] }), /received undefined/],
+      [() => new DMatrix([[1]]).setFeatureNames(new Array<string>(1)), /received undefined/],
       [() => new DMatrix([[1]], { featureNames: ['a[0]'] }), /without "\["/],
       [() => new DMatrix({ format: 'csr', indptr: [0, 1], indices: [5], data: [1], shape: [1, 2] }), /index 5 lies outside/],
       [() => new DMatrix({ format: 'csr', indptr: [0, 2], indices: [1, 1], data: [1, 2], shape: [1, 2] }), /lists column 1 twice/],
@@ -221,6 +232,7 @@ describe('input formats', () => {
       [() => new DMatrix({ format: 'csr', indptr: [0, 1], indices: [0], data: [1], shape: [2, 2] }), /needs 3 entries/],
       [() => new DMatrix({ indptr: [0, 1], indices: [0], data: [1], shape: [1, 1] } as unknown as SparseInput), /`format` of sparse data is "csr"/],
       [() => new DMatrix({ columns: { a: [1] } }, { featureTypes: { b: 'c' } }), /"b"/],
+      [() => new DMatrix({ columns: { a: [1] } }, { featureTypes: { a: 'int', b: 'c' } }), /"b"/],
       [() => new DMatrix([null as unknown as number[]]), /Row 0/],
       [() => new DMatrix({ columns: undefined } as unknown as MatrixInput), /columns/],
     ];
@@ -304,6 +316,31 @@ test('slices keep the information of their rows', () => {
   assert.deepEqual(s.categories, d.categories);
   assert.deepEqual(s.featureNames, ['a', 'b']);
   assert.throws(() => d.slice([3]), failure('ERR_INVALID_DATA', /Row 3 lies outside of the 3 rows/));
+});
+
+test('runs of rows preserve sparse gaps, repeated rows and multiple targets', () => {
+  const source = [[1, 0, null], [null, null, null], [null, 7, 8], [9, null, 10]];
+  const sparse = { format: 'csr', shape: [4, 3], indptr: [0, 2, 2, 4, 6],
+    indices: [0, 1, 1, 2, 0, 2], data: [1, 0, 7, 8, 9, 10] } as const;
+  const label = source.map((_, i) => [i, i + 5]);
+  const order = [2, 3, 0, 1, 2, 2];
+  for (const input of [source, sparse]) {
+    const original = new DMatrix(input, { label, weight: [1, 2, 3, 4] });
+    const subset = original.slice(Uint32Array.from(order));
+    assert.deepEqual([...subset.label!], order.flatMap((i) => label[i]!));
+    assert.deepEqual([...subset.weight!], order.map((i) => i + 1));
+    assert.equal(subset.numPresent, 10);
+    const before = datasetOf(original).table;
+    const after = datasetOf(subset).table;
+    assert.equal(after.kind, before.kind);
+    if (after.kind === 'csr') {
+      assert.deepEqual([...after.indptr], [0, 2, 4, 6, 6, 8, 10]);
+      assert.deepEqual([...after.indices], [1, 2, 0, 2, 0, 1, 1, 2, 1, 2]);
+      assert.deepEqual([...after.values], [7, 8, 9, 10, 1, 0, 7, 8, 7, 8]);
+    } else if (after.kind === 'dense') {
+      assert.deepEqual([...after.values], order.flatMap((i) => source[i]!.map((v) => v ?? NaN)));
+    }
+  }
 });
 
 test('slices take query groups as a whole', () => {

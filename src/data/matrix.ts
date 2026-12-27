@@ -90,15 +90,39 @@ export function countPresent(values: Float32Array): number {
   return n;
 }
 
+/** End of a consecutive run in the requested row order. */
+function runEnd(rows: ArrayLike<number>, begin: number): number {
+  let end = begin + 1;
+  while (end < rows.length && rows[end] === rows[end - 1]! + 1) ++end;
+  return end;
+}
+
+/** Copy consecutive rows together. Scalar columns only need one indexed read per row. */
+export function copyRows(source: Float32Array, rows: ArrayLike<number>, width: number): Float32Array {
+  const out = new Float32Array(rows.length * width);
+  if (width === 1) {
+    for (let i = 0; i < rows.length; ++i) out[i] = source[rows[i]!]!;
+  } else {
+    for (let i = 0; i < rows.length;) {
+      const end = runEnd(rows, i);
+      const start = rows[i]! * width;
+      const length = (end - i) * width;
+      const offset = i * width;
+      // For short runs copying directly costs less than allocating a view per row.
+      if (length <= 16) {
+        for (let k = 0; k < length; ++k) out[offset + k] = source[start + k]!;
+      } else out.set(source.subarray(start, start + length), offset);
+      i = end;
+    }
+  }
+  return out;
+}
+
 export function sliceMatrix(m: FeatureMatrix, rows: ArrayLike<number>): FeatureMatrix {
   const n = rows.length;
   if (m.kind === 'dense') {
     const { nCol } = m;
-    const values = new Float32Array(n * nCol);
-    for (let i = 0; i < n; ++i) {
-      const r = rows[i]!;
-      values.set(m.values.subarray(r * nCol, (r + 1) * nCol), i * nCol);
-    }
+    const values = copyRows(m.values, rows, nCol);
     return { kind: 'dense', nRow: n, nCol, nnz: m.nnz === m.nRow * nCol ? n * nCol : countPresent(values), values };
   }
   const indptr = new Float64Array(n + 1);
@@ -106,11 +130,13 @@ export function sliceMatrix(m: FeatureMatrix, rows: ArrayLike<number>): FeatureM
   const nnz = indptr[n]!;
   const indices = new Uint32Array(nnz);
   const values = new Float32Array(nnz);
-  for (let i = 0; i < n; ++i) {
+  for (let i = 0; i < n;) {
+    const end = runEnd(rows, i);
     const b = m.indptr[rows[i]!]!;
-    const e = m.indptr[rows[i]! + 1]!;
+    const e = m.indptr[rows[end - 1]! + 1]!;
     indices.set(m.indices.subarray(b, e), indptr[i]!);
     values.set(m.values.subarray(b, e), indptr[i]!);
+    i = end;
   }
   return { kind: 'csr', nRow: n, nCol: m.nCol, nnz, indptr, indices, values };
 }
@@ -142,7 +168,8 @@ export function columnSizes(m: FeatureMatrix): Float64Array {
 /** Divides neighbouring columns into parts with about as many values each, given the number of values of each column. */
 export function divide(sizes: ArrayLike<number>, parts: number): number[] {
   const out = [0];
-  const total = Array.from(sizes).reduce((a, b) => a + b, 0);
+  let total = 0;
+  for (let i = 0; i < sizes.length; ++i) total += sizes[i]!;
   let seen = 0;
   for (let f = 0; f < sizes.length; ++f) {
     // The next part begins where the ones so far come closest to their share.

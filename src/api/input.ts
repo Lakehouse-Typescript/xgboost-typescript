@@ -159,8 +159,11 @@ export function checkList(what: string, list: unknown): void {
 export function checkFeatureNames(names: readonly string[]): void {
   checkList('names', names);
   if (new Set(names).size !== names.length) throw invalidData('Feature names must be unique.');
-  const bad = names.find((n) => typeof n !== 'string' || /[[\]<]/.test(n));
-  if (bad !== undefined) throw invalidData(`Feature names are strings without "[", "]" and "<", received ${show(bad)}.`);
+  for (const name of names) {
+    if (typeof name !== 'string' || /[[\]<]/.test(name)) {
+      throw invalidData(`Feature names are strings without "[", "]" and "<", received ${show(name)}.`);
+    }
+  }
 }
 
 function checkCodes(m: FeatureMatrix, types: readonly FeatureType[]): void {
@@ -415,7 +418,7 @@ function namedColumns(input: ColumnsInput | RecordsInput | ArrowTableInput, comp
   if ('schema' in input) {
     const table = input as ArrowTableInput;
     const fields: unknown = (table.schema as Partial<ArrowTableInput['schema']> | null)?.fields;
-    if (!Array.isArray(fields) || typeof table.getChildAt !== 'function' || !Number.isInteger(table.numRows) || table.numRows < 0) {
+    if (!Array.isArray(fields) || typeof table.getChildAt !== 'function' || !Number.isSafeInteger(table.numRows) || table.numRows < 0) {
       throw invalidData('An Arrow table has `numRows`, `schema.fields` and the method `getChildAt`.');
     }
     const names = table.schema.fields.map((f, i) => {
@@ -423,6 +426,7 @@ function namedColumns(input: ColumnsInput | RecordsInput | ArrowTableInput, comp
       return f.name;
     });
     const position = new Map(names.map((n, i) => [n, i]));
+    if (position.size !== names.length) throw invalidData('Arrow field names must be unique.');
     return {
       nRow: table.numRows,
       names,
@@ -463,7 +467,9 @@ export function checkPresent(names: readonly string[], present: Iterable<string>
 /** Rejects types for columns that are not there. */
 export function checkTypeNames(types: ParseOptions['types'], present: readonly string[]): void {
   if (types === null || Array.isArray(types)) return;
-  const unknown = Object.keys(types).find((n) => !present.includes(n));
+  const keys = Object.keys(types);
+  const columns = keys.length > 1 ? new Set(present) : null;
+  const unknown = keys.find((n) => !(columns?.has(n) ?? present.includes(n)));
   if (unknown !== undefined) throw invalidData(`\`featureTypes\` names the unknown column "${unknown}".${suggestion(unknown, present)}`);
 }
 
@@ -471,7 +477,7 @@ export function checkTypeNames(types: ParseOptions['types'], present: readonly s
 function parseNamed(input: NamedColumns, o: ParseOptions, open: boolean): ParsedMatrix {
   const names = o.names ?? input.names;
   if (names.length === 0 && input.names.length > 0) throw invalidData('`featureNames` is empty. It lists the columns to use.');
-  if (!open) checkPresent(names, input.names);
+  if (!open && names !== input.names) checkPresent(names, input.names);
   const { nRow } = input;
   const nCol = names.length;
   const declared = typesOf(o.types, names, nCol);

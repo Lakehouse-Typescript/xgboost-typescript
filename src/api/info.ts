@@ -1,5 +1,6 @@
 /** Labels, weights and other information about the rows of a table. */
 import type { Targets } from '../data/dataset.ts';
+import { copyRows } from '../data/matrix.ts';
 import { invalidData, show, type XGBoostError } from '../errors.ts';
 import { requireList } from './input.ts';
 import type { Kind } from './objects.ts';
@@ -213,13 +214,9 @@ export function readInfo(info: MetaInfo, before: Info, { numRows, numCols }: { r
 /** Information about the given rows. */
 export function sliceInfo(info: Info, rows: Uint32Array): Info {
   const pick = (v: Float32Array | null, at: ArrayLike<number> = rows): Float32Array | null =>
-    v === null ? null : Float32Array.from(at, (r) => v[r]!);
-  const pickRows = (t: Targets | null): Targets | null => {
-    if (t === null) return null;
-    const values = new Float32Array(rows.length * t.cols);
-    rows.forEach((r, i) => values.set(t.values.subarray(r * t.cols, (r + 1) * t.cols), i * t.cols));
-    return { values, cols: t.cols };
-  };
+    v === null ? null : copyRows(v, at, 1);
+  const pickRows = (t: Targets | null): Targets | null =>
+    t === null ? null : { values: copyRows(t.values, rows, t.cols), cols: t.cols };
   const queries = info.groupPtr === null ? null : wholeQueries(info.groupPtr, rows);
   return {
     labels: pickRows(info.labels),

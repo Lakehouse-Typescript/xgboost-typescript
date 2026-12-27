@@ -4,9 +4,12 @@ Train and explain gradient-boosted trees in TypeScript and run XGBoost models in
 
 Node.js 20+ · [`xgboost-typescript` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
-[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/FEATURES.md) · [Python models](#use-a-model-from-python) · [Training](#train-with-more-control) · [Runtimes](#runtimes) · [License](#license)
+[Quick start](#quick-start) · [Explain predictions](#explain-predictions) · [Features](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/FEATURES.md) · [Python models](#use-a-model-from-python) · [Training](#train-with-more-control) · [Runtimes](#runtimes) · [License](#license)
 
 ## Quick start
+
+To train on a small set of records, start with the classifier below. If you
+already have a trained booster, jump to [loading a Python model](#use-a-model-from-python).
 
 Install the package in your project.
 
@@ -53,6 +56,25 @@ The threshold applies to that call only.
 
 With `binary:logitraw`, omitting the threshold follows Python XGBoost and compares
 the raw margin to 0.5. Pass `{ threshold: 0.5 }` to compare the probability to 0.5.
+
+### Predict from a data frame
+
+For a `pandas-typescript` frame, select the feature columns and pass the records
+to the classifier from the quick start. Keep the visitor ID for joining the
+predictions back to the original rows.
+
+```js
+import { DataFrame } from 'pandas-typescript';
+
+const batch = DataFrame.fromRecords([{ id: 17, ...visitor[0] }]);
+const features = batch.select(['age', 'city', 'visits']).toRecords();
+const labels = model.predict(features);
+console.log(batch.toRecords().map(({ id }, i) => ({ id, label: labels[i] })));
+// [{ id: 17, label: 'yes' }]
+```
+
+Any table reader that yields records with the same feature names can supply
+the input to `predict`.
 
 ## Use a model from Python
 
@@ -148,9 +170,9 @@ fromPythonParams({ max_depth: 4, eta: 0.1, colsample_bytree: 0.8 }); // { maxDep
 | Sparse rows or columns | `{ format: 'csr', indptr, indices, data, shape }` |
 | Arrow table | a `Table` of `apache-arrow` |
 
-`predict` accepts the same inputs. Records, columns and Arrow tables passed to it are matched by name, so the
-order of the columns and additional ones do not matter. A missing value is `null`, so every record keeps all of
-its keys. The columns of a model without feature names are called `f0`, `f1` and so on. Set
+`predict` accepts the same inputs. It matches records, columns and Arrow tables by name, so you can reorder
+columns and include extra ones. Keep every feature key and use `null` for a missing value. Models use
+`f0`, `f1` and so on as default feature names. Set
 `booster.featureNames` once to give them names of your own.
 
 For training, `featureNames` picks the columns to learn from, and `unknownCategories` decides what a category
@@ -172,7 +194,7 @@ model.categories; // [['Hanoi', 'Hue'], null]
 model.predict([{ city: 'Da Nang', size: 70 }]); // a new city counts as a missing value
 ```
 
-Without that option a new category is an error that names it. An estimator from a file takes the option in `load`,
+The default validation error identifies each new category. An estimator from a file takes the option in `load`,
 a `Booster` in `predict`.
 
 ### Large tables
@@ -383,13 +405,13 @@ A few things are more convenient than in Python:
   give the best linear model.
 - `setParams` and `loadConfig` apply all settings or none, so a rejected value leaves the model as it was.
 - A `QuantileDMatrix` made with `ref` scores new categories and values beyond the training data like a `DMatrix`, and a
-  notice tells when its bins are not those of the model.
+  notice identifies any difference between its bins and the model’s bins.
 - Labels with several columns go through `train`, for example with `binary:logistic`.
 - Random forests are one round of `numParallelTree` trees.
 
 ## Speed
 
-Large data is trained and predicted on several threads in Node and Bun, without any setup. By default up to 8
+Node and Bun automatically parallelize training and prediction for large datasets. By default up to 8
 cores share the work when it is worth it. `nthread` sets another number, and `-1` takes all cores:
 
 ```ts
@@ -402,7 +424,7 @@ train({ nthread: 4 }, data); // the same model as with one thread, bit by bit
 Threads share tables of up to 4 GB per array. One thread trains larger ones, with the same results.
 
 Small WebAssembly kernels with SIMD build the histograms, pass rows through the trees and compute SHAP values.
-Where a page does not allow WebAssembly, JavaScript does the same work with the same results.
+Pages that restrict WebAssembly use the JavaScript implementation and produce the same results.
 
 Milliseconds on a machine with four cores, including the preparation of the data:
 
