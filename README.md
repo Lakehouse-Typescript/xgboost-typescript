@@ -37,6 +37,9 @@ const visitor = [{ age: 40, city: 'Hue', visits: 8 }];
 console.log(model.predict(visitor)[0]);
 ```
 
+In a TypeScript project, construct `new XGBClassifier<string>({ nEstimators: 20, maxDepth: 3, minChildWeight: 0 })`
+for these text labels. The default label type is `number`.
+
 For several visitors, pass all their rows to one `model.predict` call.
 The predictions follow the input order. Use
 `model.predictProba(visitor).toArray()` to see one probability per class
