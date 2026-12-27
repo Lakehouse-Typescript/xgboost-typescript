@@ -466,9 +466,10 @@ console.log(restored.featureNames, restored.categories);
 
 ## Handle errors
 
-Import `XGBoostError` and `isXGBoostError` from
-`xgboost-typescript/errors`. Use `isXGBoostError(error, 'ERR_INVALID_DATA')` to narrow a caught value and its
-`code` in TypeScript. The guard checks the error class and the exact code.
+Import `XGBoostError` and `isXGBoostError` from `xgboost-typescript` or
+`xgboost-typescript/errors`. Use `isXGBoostError(error, 'ERR_INVALID_DATA')`
+to narrow a caught value and its `code` in TypeScript. The guard checks the
+error class and the exact code.
 
 ## Compare dense and sparse input
 

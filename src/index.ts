@@ -91,3 +91,4 @@ export type { MetricName } from './metric/registry.ts';
 export type { ObjectiveName } from './objective/registry.ts';
 export type { FeatureType, GraphvizStyle } from './tree/dump.ts';
 export { setWarningHandler, type WarningHandler } from './warnings.ts';
+export { isXGBoostError } from './error-catalog.ts';
