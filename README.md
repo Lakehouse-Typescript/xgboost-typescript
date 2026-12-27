@@ -37,8 +37,11 @@ const visitor = [{ age: 40, city: 'Hue', visits: 8 }];
 console.log(model.predict(visitor)[0]);
 ```
 
-Use `model.predictProba(visitor).toArray()` to see the probabilities in
-`model.classes` order. Text columns become categorical features and `null` is a missing value, both without any preparation.
+For several visitors, pass all their rows to one `model.predict` call.
+The predictions follow the input order. Use
+`model.predictProba(visitor).toArray()` to see one probability per class
+in `model.classes` order. Text columns become categorical features and
+`null` represents a missing value.
 
 For two classes, `model.predict(visitor, { threshold: 0.8 })` picks the second class
 only when its probability exceeds 80%. A tie goes to the first class. Use the same
