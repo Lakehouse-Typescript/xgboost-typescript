@@ -470,6 +470,17 @@ Import `XGBoostError` and `isXGBoostError` from
 `xgboost-typescript/errors`. Use `isXGBoostError(error, 'ERR_INVALID_DATA')` to narrow a caught value and its
 `code` in TypeScript. The guard checks the error class and the exact code.
 
+## Compare dense and sparse input
+
+Train on the same values in several input formats. The matrix fixtures
+compare models, pair shuffled sparse indices with their values and check that
+prediction preserves borrowed arrays.
+
+```sh
+npm ci
+node --experimental-strip-types --test test/dmatrix.test.ts
+```
+
 ## License
 
 Apache-2.0. A port of [XGBoost](https://github.com/dmlc/xgboost) by the XGBoost contributors, see `NOTICE`.
