@@ -464,6 +464,12 @@ assert.deepEqual(restored.predict([{ size: 50, city: 'Hue' }]), model.predict([{
 console.log(restored.featureNames, restored.categories);
 ```
 
+## Handle errors
+
+Import `XGBoostError` and `isXGBoostError` from
+`xgboost-typescript/errors`. Use `isXGBoostError(error, 'ERR_INVALID_DATA')` to narrow a caught value and its
+`code` in TypeScript. The guard checks the error class and the exact code.
+
 ## License
 
 Apache-2.0. A port of [XGBoost](https://github.com/dmlc/xgboost) by the XGBoost contributors, see `NOTICE`.
