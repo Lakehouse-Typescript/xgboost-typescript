@@ -17,4 +17,4 @@
 - Load a Python-trained XGBoost model for inference in Node.js or the browser.
 - Export a model trained in TypeScript for use in Python.
 
-[Quick start](README.md#quick-start) · [Use a model from Python](README.md#use-a-model-from-python) · [Train with more control](README.md#train-with-more-control) · [Explain predictions](README.md#explain-predictions) · [Ranking and survival](README.md#ranking-and-survival) · [Runtimes](README.md#runtimes)
+[Quick start](README.md#quick-start) · [Use a model from Python](GUIDE.md#use-a-model-from-python) · [Train with more control](GUIDE.md#train-with-more-control) · [Explain predictions](GUIDE.md#explain-predictions) · [Ranking and survival](GUIDE.md#ranking-and-survival) · [Runtimes](GUIDE.md#runtimes)
