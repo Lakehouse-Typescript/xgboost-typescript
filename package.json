@@ -29,6 +29,8 @@
   "files": [
     "dist",
     "README.md",
+    "FEATURES.md",
+    "GUIDE.md",
     "LICENSE",
     "NOTICE"
   ],

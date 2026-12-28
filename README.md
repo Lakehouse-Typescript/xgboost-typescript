@@ -2,7 +2,7 @@
 
 Train classifiers and regressors in TypeScript, explain predictions with SHAP and exchange XGBoost models with Python using JSON or UBJSON.
 
-Node.js 20+ · [`xgboost-typescript` on npm](https://www.npmjs.com/package/xgboost-typescript) · [Features](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/FEATURES.md) · [Model training and Python interoperability](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notices](NOTICE)
+Node.js 20+ · [`xgboost-typescript` on npm](https://www.npmjs.com/package/xgboost-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/FEATURES.md) · [Model training and Python interoperability](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notices](NOTICE)
 
 ## Quick start
 
