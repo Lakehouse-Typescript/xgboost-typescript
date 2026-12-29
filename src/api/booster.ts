@@ -2,7 +2,7 @@
 import { IMPORTANCE_TYPES, type DumpFormat, type ImportanceType } from '../booster/booster.ts';
 import type { Dataset } from '../data/dataset.ts';
 import { XGBoostError, invalidData, invalidModel, invalidParam, show, unsupported } from '../errors.ts';
-import { isObject, optional, parseJson, parseUbjson, writeJson, writeUbjson, type Bytes, type Json } from '../io/json.ts';
+import { decodeUtf8, isObject, optional, parseJson, parseUbjson, writeJson, writeUbjson, type Bytes, type Json } from '../io/json.ts';
 import { Learner, type PredictSpec } from '../learner/learner.ts';
 import { reprF64 } from '../math/format.ts';
 import type { ObjectiveName } from '../objective/registry.ts';
@@ -166,12 +166,12 @@ function readModel(model: ModelInput): Json {
     const bytes =
       model instanceof ArrayBuffer ? new Uint8Array(model) : new Uint8Array(model.buffer, model.byteOffset, model.byteLength);
     // Text may start with a byte order mark or white space.
-    if ([0xef, 0x20, 0x0a, 0x0d, 0x09].includes(bytes[0]!)) return readModel(new TextDecoder().decode(bytes));
+    if ([0xef, 0x20, 0x0a, 0x0d, 0x09].includes(bytes[0]!)) return readModel(decodeUtf8(bytes));
     if (bytes[0] !== 0x7b) {
       throw invalidModel('The bytes hold neither a JSON nor a UBJSON model. Models of XGBoost 1.x open after saving them as JSON.');
     }
     // JSON continues with a quote or white space, UBJSON with the type of a length.
-    return bytes[1] === 0x22 || bytes[1]! <= 0x20 ? parseJson(new TextDecoder().decode(bytes)) : parseUbjson(bytes);
+    return bytes[1] === 0x22 || bytes[1]! <= 0x20 ? parseJson(decodeUtf8(bytes)) : parseUbjson(bytes);
   }
   if (typeof (model as { then?: unknown } | null)?.then === 'function') throw invalidModel('The model is a promise. Put `await` in front of it.');
   if (isObject(model as Json)) return model as Json;

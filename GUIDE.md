@@ -110,7 +110,7 @@ of your own keeps the event loop free all the time.
 | Columns | `{ columns: { age: [31, 45], city: ['Hue', 'Hanoi'] } }` |
 | Flat array | `{ data: new Float32Array(6), shape: [2, 3] }` |
 | Sparse rows or columns | `{ format: 'csr', indptr, indices, data, shape }` |
-| Arrow table | a `Table` of `apache-arrow`, an `arrow-typescript` table, or a DataFusion record batch |
+| Arrow table or record batch | `arrow-typescript`, `apache-arrow` or DataFusion |
 
 For decimal fields from `arrow-typescript` and DataFusion, the reader applies the
 field scale to the integer coefficient before converting to a float32 feature.
@@ -142,6 +142,47 @@ model.predict([{ city: 'Da Nang', size: 70 }]); // a new city counts as a missin
 
 The default validation error identifies each new category. An estimator from a file takes the option in `load`,
 a `Booster` in `predict`.
+
+### Train from Arrow columns
+
+`DMatrix.fromArrow` reads an Arrow table or record batch directly. Pick the features in model order
+and name the target and optional weight column. With `features` omitted, the remaining columns follow
+schema order. Here the order ID stays in Arrow for joining scores back to orders.
+
+```ts
+import { dictionaryFromArray, tableFromArrays } from 'arrow-typescript';
+import { Booster, DMatrix, train } from 'xgboost-typescript';
+
+const orders = tableFromArrays({
+  id: [9007199254740993n, 9007199254740994n, 9007199254740995n, 9007199254740996n],
+  city: dictionaryFromArray(['Oslo', 'Lima', 'Lima', 'Oslo']),
+  price: [9.75, 12, null, 18],
+  sold: [true, false, false, true],
+  weight: [1, 2, 1, 1],
+});
+const data = DMatrix.fromArrow(orders, { features: ['price', 'city'], label: 'sold', weight: 'weight' });
+const { booster } = train({ objective: 'binary:logistic', minChildWeight: 0 }, data, { numBoostRound: 4 });
+const restored = Booster.load(booster.save());
+
+const batch = orders.slice(1, 3);
+const scores = restored.predict(batch);
+console.log(Array.from(scores, (score, i) => ({ id: batch.getChild('id')!.get(i), score })));
+```
+
+Prediction on an Arrow input matches the saved feature names across batches and column orders.
+For a prebuilt `DMatrix`, use the saved feature order. String categories follow their decoded
+values, so batches can use different dictionary codes. Set `featureTypes: { cityId: 'c' }` for
+integer categories. Set `unknownCategories: 'missing'` on the matrix to use the learned missing
+direction for a new category.
+
+Feature nulls, `NaN` and the optional `missing` marker follow the learned missing direction.
+Labels and weights take a finite value per row, with weights at least zero. XGBoost stores
+numbers in float32. Arrow integer columns accept bigints within the JavaScript safe integer range.
+Keep wider identifiers in Arrow, or represent them as strings for categorical features.
+
+For dates, times, timestamps, durations and intervals, first derive a numeric column with the
+same unit and origin for training and prediction. For example, use elapsed days since the start
+of a campaign. Keep the original timestamps alongside the selected features for reporting.
 
 ### Large tables
 

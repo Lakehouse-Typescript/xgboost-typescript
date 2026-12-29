@@ -489,6 +489,70 @@ describe('model files', () => {
     assert.throws(() => plain.copy().loadConfig(null as unknown as string), failure('ERR_INVALID_PARAMETER', /`saveConfig`/));
   });
 
+  test('stored category names keep leading U+FEFF and produce the same predictions', () => {
+    const place = ['a', '\uFEFFa', 'z', 'd'];
+    const data = { columns: { place } };
+    const { booster } = train(
+      { maxDepth: 3, minChildWeight: 0, regLambda: 0, learningRate: 1 },
+      new DMatrix(data, { label: [0, 8, 4, 2] }), { numBoostRound: 4 },
+    );
+    const predictions = booster.predict(data);
+    assert.notEqual(predictions[0], predictions[1]);
+    for (const file of [booster.save(), booster.save('json'), booster.serialize()]) {
+      const loaded = Booster.load(file);
+      assert.equal(loaded.predict([{ place: 'a' }])[0], predictions[0]);
+      assert.deepEqual(loaded.categories, booster.categories);
+      assert.deepEqual(loaded.predict(data), predictions);
+    }
+  });
+
+  test('UBJSON preserves U+FEFF inside feature names and attributes', () => {
+    const data = { columns: { '\uFEFFplace': [0, 1] } };
+    const { booster } = train({}, new DMatrix(data, { label: [1, 2] }), { numBoostRound: 1 });
+    booster.attributes.set('tag', 'original');
+    booster.attributes.set('\uFEFFtag', '\uFEFForiginal');
+    const jsonBytes = new TextEncoder().encode('\uFEFF' + booster.save('json'));
+    for (const file of [booster.save(), jsonBytes]) {
+      const loaded = Booster.load(file);
+      assert.deepEqual(loaded.featureNames, booster.featureNames);
+      assert.deepEqual(Object.fromEntries(loaded.attributes), Object.fromEntries(booster.attributes));
+      assert.deepEqual(loaded.predict(data), booster.predict(data));
+    }
+  });
+
+  test('model categories reject lossy integers in text and typed arrays', () => {
+    const data = new DMatrix({ columns: { city: ['a', 'b'] } }, { label: [1, 2] });
+    const { booster } = train({}, data, { numBoostRound: 1 });
+    const model = JSON.parse(booster.save('json'));
+    const categories = model.learner.gradient_booster.model.cats.enc;
+    for (const [type, values] of [
+      [15, [0n, 9007199254740993n]], [15, [-9007199254740993n, 0n]], [16, [0n, -1n]],
+    ] as const) {
+      categories[0] = { type, values: values.map(Number) };
+      assert.throws(() => Booster.load(JSON.stringify(model)), failure('ERR_INVALID_MODEL', /safe integer/));
+      categories[0] = { type, values: BigInt64Array.from(values) };
+      assert.throws(() => Booster.load(writeUbjson(model)), failure('ERR_INVALID_MODEL', /safe integer/));
+    }
+    const values = [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER];
+    categories[0] = { type: 15, values };
+    const restored = Booster.load(model);
+    assert.deepEqual(Booster.load(restored.save()).categories, [values]);
+  });
+
+  test('unreadable text and ambiguous category boundaries raise model errors', () => {
+    const data = new DMatrix({ columns: { city: ['a', 'b'] } }, { label: [1, 2] });
+    const { booster } = train({}, data, { numBoostRound: 1 });
+    const model = JSON.parse(booster.save('json'));
+    const categories = model.learner.gradient_booster.model.cats.enc;
+    for (const [offsets, bytes] of [
+      [[0, 1, 2], [0xc3, 0xa9]], [[0, 2, 1], [97, 98]], [[0, 1, 3], [97, 98]],
+      [[1, 1, 2], [97, 98]], [[0, 1, 2], [97, 97]], [[0, 1, 2], [97, 354]],
+    ]) {
+      categories[0] = { offsets, utf8_bytes: bytes };
+      assert.throws(() => Booster.load(model), failure('ERR_INVALID_MODEL', /categor|UTF-8/));
+    }
+  });
+
   test('with a missing list of categories are rejected', () => {
     const rows = x.map((_, i) => ({ a: i, c: 'xyz'[i % 3]! }));
     const { booster } = train({}, new DMatrix(rows, { label: x.map((_, i) => i % 3) }), { numBoostRound: 1 });

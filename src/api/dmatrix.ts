@@ -5,8 +5,9 @@ import { recodeMatrix, sliceMatrix, type FeatureMatrix } from '../data/matrix.ts
 import { QuantizedMatrix } from '../data/quantized.ts';
 import { invalidData, invalidParam, show } from '../errors.ts';
 import type { FeatureType } from '../tree/dump.ts';
+import { arrowColumns, arrowInfo, type ArrowTableInput } from './arrow.ts';
 import { INFO_OPTIONS, NO_INFO, readInfo, sliceInfo, type Info, type MetaInfo } from './info.ts';
-import { checkFeatureNames, markCategorical, parseMatrix, requireList, type DenseInput, type MatrixInput, type ParseOptions, type ParsedMatrix } from './input.ts';
+import { checkFeatureNames, checkPresent, markCategorical, parseMatrix, requireList, type DenseInput, type MatrixInput, type ParseOptions, type ParsedMatrix } from './input.ts';
 import { checkOptions, type Kind } from './objects.ts';
 
 /** Options of {@link DMatrix}. */
@@ -31,6 +32,25 @@ export interface DMatrixOptions extends MetaInfo {
   /** What categories mean that a model has not seen in training: an `error` (default) or a `missing` value. */
   unknownCategories?: UnknownCategories | undefined;
 }
+
+/** Options for {@link DMatrix.fromArrow}. */
+export interface ArrowDMatrixOptions extends Pick<DMatrixOptions, 'missing' | 'featureTypes' | 'unknownCategories'> {
+  /** Feature columns in model order. Defaults to schema order, omitting the label and weight columns. */
+  features?: readonly string[] | undefined;
+  /** Name of the column with one target per row. */
+  label?: string | undefined;
+  /** Name of the column with one weight per row. */
+  weight?: string | undefined;
+}
+
+const ARROW_OPTIONS: Readonly<Record<keyof ArrowDMatrixOptions, Kind>> = {
+  features: true,
+  label: 'string',
+  weight: 'string',
+  missing: true,
+  featureTypes: true,
+  unknownCategories: true,
+};
 
 /** Treatment of categories that are absent from the training data. */
 export type UnknownCategories = 'error' | 'missing';
@@ -128,6 +148,41 @@ export class DMatrix {
       out.#fill({ matrix, names: d.#names, types: d.#types, categories: model }, d.#info);
       return out;
     };
+  }
+
+  /**
+   * Reads selected columns from an Arrow table or record batch, including its labels and weights.
+   *
+   * @example
+   * ```ts
+   * const train = DMatrix.fromArrow(table, { features: ['age', 'city'], label: 'price' });
+   * ```
+   */
+  static fromArrow<T extends DMatrix>(
+    this: new (data: MatrixInput, options: DMatrixOptions) => T,
+    table: ArrowTableInput,
+    options: ArrowDMatrixOptions = {},
+  ): T {
+    const { features, label, weight, missing, featureTypes, unknownCategories } = checkOptions('DMatrix.fromArrow', options, ARROW_OPTIONS);
+    const { names, column } = arrowColumns(table);
+    const selected = features ?? names.filter((n) => n !== label && n !== weight);
+    checkFeatureNames(selected);
+    if (selected.length === 0) throw invalidData('Select at least one feature from the Arrow table.');
+    checkPresent(selected, names);
+    if (label !== undefined && label === weight) throw invalidData('Choose separate Arrow columns for label and weight.');
+    for (const [role, name] of [['label', label], ['weight', weight]] as const) {
+      if (name === undefined) continue;
+      if (!names.includes(name)) throw invalidData(`Unknown Arrow ${role} column "${name}".`);
+      if (selected.includes(name)) throw invalidData(`Arrow ${role} column "${name}" is also selected as a feature.`);
+    }
+    return new this(table, {
+      featureNames: selected,
+      featureTypes,
+      unknownCategories,
+      missing,
+      label: label === undefined ? undefined : arrowInfo(column(label), label),
+      weight: weight === undefined ? undefined : arrowInfo(column(weight), weight),
+    });
   }
 
   constructor(data: MatrixInput, options: DMatrixOptions = {}) {

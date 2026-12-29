@@ -5,6 +5,7 @@ import { XGBoostError, invalidData, invalidParam, show } from '../errors.ts';
 import { argsortStable } from '../math/sort.ts';
 import type { FeatureType } from '../tree/dump.ts';
 import { warn } from '../warnings.ts';
+import { ArrowColumn, arrowColumns, type ArrowTableInput } from './arrow.ts';
 import { isArray, notNamed, own, suggestion } from './objects.ts';
 
 /** Value of a named column. Strings make the column categorical, `null` and `undefined` are missing. */
@@ -59,15 +60,7 @@ export interface RecordInput {
  */
 export type RecordsInput = readonly RecordInput[];
 
-/** Table in the shape of Apache Arrow's `Table`. */
-export interface ArrowTableInput {
-  /** Number of rows. */
-  readonly numRows: number;
-  /** Names of the columns. */
-  readonly schema: { readonly fields: readonly { readonly name: string; readonly type?: unknown }[] };
-  /** Column at a position. */
-  getChildAt(index: number): { readonly length?: number; get(row: number): unknown } | null;
-}
+export type { ArrowTableInput } from './arrow.ts';
 
 /** Everything a {@link DMatrix} can be built from. */
 export type MatrixInput = RowsInput | DenseInput | SparseInput | ColumnsInput | RecordsInput | ArrowTableInput;
@@ -396,27 +389,7 @@ interface NamedColumns {
   readonly nRow: number;
   readonly names: readonly string[];
   /** Values of a column. Typed arrays keep their type. */
-  column(name: string): ArrayLike<unknown>;
-}
-
-/** Arrow and DataFusion expose decimal coefficients in the vector and the scale in the field. */
-function decimalScale(type: unknown): number | undefined {
-  let seen: Set<object> | undefined;
-  while (isObject(type)) {
-    const kind = type['kind'];
-    if (typeof kind !== 'string') return;
-    if (/^(?:decimal|Decimal(?:32|64|128|256))$/.test(kind)) {
-      const scale = type['scale'];
-      if (typeof scale !== 'number' || !Number.isSafeInteger(scale)) throw invalidData('Expected an integer Arrow decimal scale.');
-      return scale;
-    }
-    if (kind !== 'Dictionary' && kind !== 'RunEndEncoded') return;
-    seen ??= new Set();
-    if (seen.has(type)) throw invalidData('Cyclic Arrow field type.');
-    seen.add(type);
-    const values = type['values'];
-    type = kind === 'Dictionary' ? type['value'] : isObject(values) ? values['type'] : undefined;
-  }
+  column(name: string): ArrayLike<unknown> | ArrowColumn;
 }
 
 function namedColumns(input: ColumnsInput | RecordsInput | ArrowTableInput, complete = false): NamedColumns {
@@ -435,39 +408,7 @@ function namedColumns(input: ColumnsInput | RecordsInput | ArrowTableInput, comp
     });
     return { nRow: rows.length, names: [...names], column: (n) => rows.map(read(n)) };
   }
-  if ('schema' in input) {
-    const table = input as ArrowTableInput;
-    const fields: unknown = (table.schema as Partial<ArrowTableInput['schema']> | null)?.fields;
-    if (!Array.isArray(fields) || typeof table.getChildAt !== 'function' || !Number.isSafeInteger(table.numRows) || table.numRows < 0 || table.numRows > 0xffffffff) {
-      throw invalidData('An Arrow table has `numRows`, `schema.fields` and the method `getChildAt`.');
-    }
-    const names = Array.from(table.schema.fields, (f, i) => {
-      if (typeof f?.name !== 'string') throw invalidData(`Field ${i} of the Arrow table has no name.`);
-      return f.name;
-    });
-    const position = new Map(names.map((n, i) => [n, i]));
-    if (position.size !== names.length) throw invalidData('Arrow field names must be unique.');
-    return {
-      nRow: table.numRows,
-      names,
-      column: (n) => {
-        const index = position.get(n)!;
-        const child = table.getChildAt(index);
-        if (typeof child?.get !== 'function') throw invalidData(`The Arrow table has no values for the column "${n}".`);
-        if (child.length !== undefined && child.length !== table.numRows) {
-          throw invalidData(`Arrow column "${n}" has ${child.length} values, expected ${table.numRows}.`);
-        }
-        const scale = decimalScale(table.schema.fields[index]!.type);
-        if (scale === undefined) return Array.from({ length: table.numRows }, (_, i) => child.get(i));
-        return Array.from({ length: table.numRows }, (_, i) => {
-          const value = child.get(i);
-          if (value === null || value === undefined) return value;
-          if (typeof value !== 'bigint' && !Number.isSafeInteger(value)) throw invalidData(`Expected an integer decimal coefficient in "${n}".`);
-          return Number(`${value}e${-scale}`);
-        });
-      },
-    };
-  }
+  if ('schema' in input) return arrowColumns(input);
   const { columns } = input as ColumnsInput;
   if (notNamed(columns) !== null) throw invalidData(`\`columns\` is an object with an array for every column, received ${notNamed(columns)}.`);
   for (const [name, v] of Object.entries(columns)) requireList(`The column "${name}"`, v);
@@ -517,10 +458,9 @@ function parseNamed(input: NamedColumns, o: ParseOptions, open: boolean): Parsed
   const types: FeatureType[] = [];
   const categories: (string[] | number[] | null)[] = [];
   for (let f = 0; f < nCol; ++f) {
-    const column = readColumn(names[f]!, input.column(names[f]!), declared?.[f], o);
+    const column = readColumn(names[f]!, input.column(names[f]!), declared?.[f], o, values, f, nCol);
     types.push(column.type);
     categories.push(column.categories);
-    for (let r = 0; r < nRow; ++r) values[r * nCol + f] = column.values[r]!;
   }
   return {
     matrix: dense(values, nRow, nCol),
@@ -531,52 +471,86 @@ function parseNamed(input: NamedColumns, o: ParseOptions, open: boolean): Parsed
 }
 
 interface Column {
-  values: Float32Array;
   type: FeatureType;
   categories: string[] | number[] | null;
 }
 
-function readColumn(name: string, source: ArrayLike<unknown>, declared: FeatureType | undefined, o: ParseOptions): Column {
-  const n = source.length;
-  const values = new Float32Array(n);
+/** Assign temporary codes in order of arrival, then put them in the model's sorted order. */
+function codeOf<T>(codes: Map<T, number>, value: T): number {
+  const code = codes.get(value);
+  if (code !== undefined) return code;
+  const next = codes.size;
+  if (next >= 16777216) throw invalidData('A feature can have at most 16777216 categories.');
+  codes.set(value, next);
+  return next;
+}
+
+function sortCodes<T>(codes: Map<T, number>, compare: (a: T, b: T) => number, values: Float32Array, start: number, stride: number): T[] {
+  const distinct = [...codes.keys()].sort(compare);
+  const sorted = new Uint32Array(codes.size);
+  distinct.forEach((v, i) => (sorted[codes.get(v)!] = i));
+  for (let i = start; i < values.length; i += stride) {
+    const code = values[i]!;
+    if (code === code) values[i] = sorted[code]!;
+  }
+  return distinct;
+}
+
+/** Read each logical value once and write directly into the row-major matrix. */
+function readColumn(
+  name: string, source: ArrayLike<unknown> | ArrowColumn, declared: FeatureType | undefined, o: ParseOptions,
+  values: Float32Array, start: number, stride: number,
+): Column {
   const marker = Math.fround(o.missing);
-  let text = 0;
+  const integers = declared === 'c' && o.rawCodes !== true ? new Map<number, number>() : null;
+  let texts: Map<string, number> | undefined;
   let numbers = 0;
   let booleans = 0;
-  for (let i = 0; i < n; ++i) {
-    const v = source[i];
-    if (typeof v === 'number') {
-      values[i] = v;
-      if (values[i] === marker) values[i] = NaN;
-      if (values[i] === values[i]) ++numbers;
-    } else if (v === null || v === undefined) values[i] = NaN;
-    else if (typeof v === 'string') ++text;
-    else if (typeof v === 'boolean') {
-      values[i] = v ? 1 : 0;
-      if (values[i] === marker) values[i] = NaN;
-      ++booleans;
-    } else if (typeof v === 'bigint') {
-      values[i] = Number(v);
-      if (values[i] === marker) values[i] = NaN;
-      else ++numbers;
+  const arrow = source instanceof ArrowColumn;
+  if (!arrow && integers === null && ArrayBuffer.isView(source) && typeof source[0] === 'number') {
+    const typed = source as ArrayLike<number>;
+    for (let i = 0, at = start; i < typed.length; ++i, at += stride) {
+      const v = Math.fround(typed[i]!);
+      values[at] = v === marker ? NaN : v;
+    }
+    return { type: declared ?? numericType(source, 1, 0), categories: null };
+  }
+  for (let i = 0, at = start; i < source.length; ++i, at += stride) {
+    const v = arrow ? source.get(i) : source[i];
+    if (v === null || v === undefined) values[at] = NaN;
+    else if (typeof v === 'string') {
+      texts ??= new Map();
+      values[at] = codeOf(texts, v);
+    } else if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') {
+      const number = typeof v === 'number' ? v : Number(v);
+      const rounded = Math.fround(number);
+      if (typeof v === 'boolean') ++booleans;
+      else if (rounded === rounded && rounded !== marker) ++numbers;
+      if (rounded !== rounded || rounded === marker) values[at] = NaN;
+      else if (integers !== null) {
+        if (!Number.isSafeInteger(number)) throw invalidData(`Categories are strings or integers. Column "${name}" contains ${number}.`);
+        values[at] = codeOf(integers, number);
+      } else values[at] = rounded;
     } else throw invalidData(`Column "${name}" holds ${describe(v)}. Use numbers, strings, booleans or null.`);
   }
-  if (text === 0) {
-    if (declared === 'c' && o.rawCodes !== true) return encodeIntegers(name, source, values);
-    return { values, type: declared ?? numericType(source, numbers, booleans), categories: null };
+  if (texts === undefined) {
+    if (integers !== null) return { type: 'c', categories: sortCodes(integers, (a, b) => a - b, values, start, stride) };
+    if (arrow && !numbers && !booleans && declared === undefined) {
+      if (source.type === 'utf8' || source.type === 'largeUtf8' || source.type === 'utf8View') return { type: 'c', categories: [] };
+      if (source.type === 'bool') return { type: 'i', categories: null };
+    }
+    return { type: declared ?? numericType(source, numbers, booleans), categories: null };
   }
   if (numbers + booleans > 0) throw invalidData(`Column "${name}" mixes strings with other values.`);
   if (declared !== undefined && declared !== 'c') {
-    const first = Array.from(source).find((v) => typeof v === 'string');
+    const first = texts.keys().next().value;
     throw invalidData(
       `Column "${name}" has the type "${declared}" and holds the text ${JSON.stringify(first)}. Pass numbers, or train with the type "c" for categories.`,
     );
   }
-  const distinct = [...new Set(Array.from(source, (v) => v as string | null | undefined).filter((v) => typeof v === 'string'))].sort(byCodePoint);
+  const distinct = sortCodes(texts, byCodePoint, values, start, stride);
   if (declared === undefined && o.partial !== true) warnOfNumbers(name, distinct);
-  const code = new Map(distinct.map((v, i) => [v, i]));
-  for (let i = 0; i < n; ++i) values[i] = typeof source[i] === 'string' ? code.get(source[i] as string)! : NaN;
-  return { values, type: 'c', categories: distinct };
+  return { type: 'c', categories: distinct };
 }
 
 /** Tells about text such as "0.5", where blank entries may stand between the numbers. */
@@ -595,25 +569,9 @@ function describe(v: unknown): string {
   return v instanceof Date ? 'a date' : isObject(v) ? (notNamed(v) ?? 'an object') : `a value of type ${typeof v}`;
 }
 
-function numericType(source: ArrayLike<unknown>, numbers: number, booleans: number): FeatureType {
+function numericType(source: ArrayLike<unknown> | ArrowColumn, numbers: number, booleans: number): FeatureType {
   if (booleans > 0 && numbers === 0) return 'i';
   return ArrayBuffer.isView(source) && !(source instanceof Float32Array) && !(source instanceof Float64Array) ? 'int' : 'float';
-}
-
-/** Replaces integers by their position among the distinct values of the column. */
-function encodeIntegers(name: string, source: ArrayLike<unknown>, values: Float32Array): Column {
-  const read = (i: number): number => (values[i] !== values[i] ? NaN : Number(source[i]));
-  const seen = new Set<number>();
-  for (let i = 0; i < values.length; ++i) {
-    const v = read(i);
-    if (v !== v) continue;
-    if (!Number.isSafeInteger(v)) throw invalidData(`Categories are strings or integers. Column "${name}" contains ${v}.`);
-    seen.add(v);
-  }
-  const distinct = [...seen].sort((a, b) => a - b);
-  const code = new Map(distinct.map((v, i) => [v, i]));
-  const codes = values.map((_, i) => code.get(read(i)) ?? NaN);
-  return { values: codes, type: 'c', categories: distinct };
 }
 
 /** Orders strings by code point, as Python does. */

@@ -32,7 +32,7 @@ export {
   type LogEvaluationOptions,
   type TrainingContext,
 } from './api/callbacks.ts';
-export { DMatrix, type DMatrixOptions, type UnknownCategories } from './api/dmatrix.ts';
+export { DMatrix, type ArrowDMatrixOptions, type DMatrixOptions, type UnknownCategories } from './api/dmatrix.ts';
 export type { LabelInput, MetaInfo, ShapedLabels } from './api/info.ts';
 export {
   XGBClassifier,

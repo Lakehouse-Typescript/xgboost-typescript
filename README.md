@@ -1,6 +1,6 @@
-# XGBoost TypeScript — Gradient-boosted trees for Node.js and browsers
+# XGBoost TypeScript
 
-Train classifiers and regressors in TypeScript, explain predictions with SHAP and exchange XGBoost models with Python using JSON or UBJSON.
+Train gradient-boosted trees in Node.js or a browser to classify records or predict numeric values. Use SHAP to see how each feature affects a prediction. Exchange models with Python using JSON or UBJSON.
 
 Node.js 20+ · [`xgboost-typescript` on npm](https://www.npmjs.com/package/xgboost-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/FEATURES.md) · [Model training and Python interoperability](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notices](NOTICE)
 
@@ -10,7 +10,7 @@ Node.js 20+ · [`xgboost-typescript` on npm](https://www.npmjs.com/package/xgboo
 npm install xgboost-typescript
 ```
 
-Save this as `predict.mjs` and run `node predict.mjs`. The classifier learns from six visitors and predicts `yes` for a new visitor.
+Save this as `predict.mjs` and run `node predict.mjs`. Six visitors have a known answer. The classifier uses their ages, cities and visit counts to predict the seventh visitor’s answer.
 
 ```js
 import { XGBClassifier } from 'xgboost-typescript';
@@ -32,7 +32,11 @@ const visitor = [{ age: 40, city: 'Hue', visits: 8 }];
 console.log(model.predict(visitor)[0]);
 ```
 
-Text columns become categorical features. Use `null` for empty fields and `XGBClassifier<string>` for text labels in TypeScript. For probabilities, call `model.predictProba(visitor).toArray()`. Columns follow `model.classes` order.
+For the visitor from Hue with eight visits, the prediction is `yes`.
+
+- Text columns such as `city` become categorical features. Use `null` for empty fields.
+- In TypeScript, use `XGBClassifier<string>` for text labels.
+- For probabilities, call `model.predictProba(visitor).toArray()`. The columns follow the order in `model.classes`.
 
 ## TypeScript examples
 

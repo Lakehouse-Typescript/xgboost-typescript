@@ -24,6 +24,7 @@ reference/soak.sh "$PWD/venv/bin/python" api.py 1 20 150 runs
 | --- | --- |
 | `core.py` | Training runs with random data, objectives, tree methods and parameters, with `--wide` for many sparse columns, `--extreme` for models that leave the range of numbers, `--few-histograms` for a small `max_cached_hist_node` and `--linear` for linear models only |
 | `batches.py` | The training runs of `core.py` on a `QuantileDMatrix` that comes in batches, with the same options |
+| `arrow.mjs` | Compares sliced Arrow batches and IPC files and streams with named columns. Run `node reference/arrow.mjs` after `npm run build` with `arrow-typescript` installed. |
 | `api.py` | Programs with data frames, callbacks, cross validation and estimators |
 | `updates.py` | Sequences of tree updaters, updated models and dropout |
 | `math/` | The math functions of V8 as a library, so that both sides compute `exp` and `log` alike |

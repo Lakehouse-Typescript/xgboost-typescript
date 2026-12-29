@@ -205,6 +205,16 @@ function setOwn(target: JsonObject, key: string, value: Json): void {
 }
 
 const encoder = new TextEncoder();
+// Each length-delimited string is data, including any leading U+FEFF.
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+export function decodeUtf8(bytes: Uint8Array): string {
+  try {
+    return decoder.decode(bytes);
+  } catch (cause) {
+    throw invalidModel('The model contains invalid UTF-8 text.', cause);
+  }
+}
 
 /** Orders keys by their UTF-8 bytes. */
 function sortedKeys(o: JsonObject): string[] {
@@ -434,7 +444,6 @@ export function parseUbjson(bytes: Uint8Array): Json {
 class ByteReader {
   private readonly b: Uint8Array;
   private readonly view: DataView;
-  private readonly decoder = new TextDecoder();
   private at = 0;
 
   constructor(b: Uint8Array) {
@@ -487,7 +496,7 @@ class ByteReader {
   private string(): string {
     const n = this.size();
     const at = this.take(n);
-    return this.decoder.decode(this.b.subarray(at, at + n));
+    return decodeUtf8(this.b.subarray(at, at + n));
   }
   private array(depth: number): Json {
     let next = this.marker();

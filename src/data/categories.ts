@@ -1,6 +1,6 @@
 /** Names of the categories behind the integer codes of categorical columns. */
 import { XGBoostError, invalidModel } from '../errors.ts';
-import { isObject, member, numbers, optional, type Json, type JsonObject } from '../io/json.ts';
+import { decodeUtf8, isObject, member, numbers, optional, type Json, type JsonObject } from '../io/json.ts';
 
 /** Type tags of integer categories in saved models. */
 const INTEGER_TYPES: Record<number, string> = {
@@ -22,7 +22,6 @@ export type CategoryColumn =
   | null;
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 
 function compareBytes(a: Uint8Array, b: Uint8Array): number {
   const n = Math.min(a.length, b.length);
@@ -170,16 +169,35 @@ function loadColumn(json: Json): CategoryColumn {
   if (optional(json, 'offsets') !== undefined) {
     const offsets = numbers(json['offsets'], 'offsets');
     const raw = numbers(optional(json, 'utf8_bytes') ?? member(json, 'values'), 'utf8_bytes');
-    const bytes = Uint8Array.from(raw, (v) => v & 255);
-    if (offsets.length === 0) return null;
+    const bytes = Uint8Array.from(raw, (v) => {
+      if (!Number.isInteger(v) || v < -128 || v > 255) throw invalidModel('Expected bytes in the text category list.');
+      return v & 255;
+    });
+    if (offsets.length === 0 && bytes.length === 0) return null;
+    if (offsets[0] !== 0 || offsets[offsets.length - 1] !== bytes.length) {
+      throw invalidModel('Text category offsets must span the category bytes.');
+    }
     const values: string[] = [];
-    for (let i = 0; i + 1 < offsets.length; ++i) values.push(decoder.decode(bytes.subarray(offsets[i]!, offsets[i + 1]!)));
+    for (let i = 0; i + 1 < offsets.length; ++i) {
+      const start = offsets[i]!;
+      const end = offsets[i + 1]!;
+      if (!Number.isInteger(end) || end < start || end > bytes.length) throw invalidModel('Invalid text category offsets.');
+      values.push(decodeUtf8(bytes.subarray(start, end)));
+    }
+    if (new Set(values).size !== values.length) throw invalidModel('Expected unique text categories.');
     return { kind: 'text', values };
   }
   const type = Number(member(json, 'type'));
   if (INTEGER_TYPES[type] === undefined) throw invalidModel(`Unknown category type ${type}.`);
   // Unsigned categories are stored with the bits of the signed type of the same width.
-  const wrap = type === 12 ? 65536 : type === 14 ? 4294967296 : type === 16 ? 18446744073709551616 : 0;
-  const values = Array.from(numbers(member(json, 'values'), 'values'), (v) => (v < 0 ? v + wrap : v));
+  const wrap = type === 12 ? 65536 : type === 14 ? 4294967296 : 0;
+  const values = Array.from(numbers(member(json, 'values'), 'values'), (v) => {
+    // Negative uint64 storage represents a value at or above 2^63.
+    if (!Number.isSafeInteger(v) || (type === 16 && v < 0)) {
+      throw invalidModel(`Category IDs of type ${INTEGER_TYPES[type]} must be JavaScript safe integers. Use string categories for wider IDs.`);
+    }
+    return v < 0 ? v + wrap : v;
+  });
+  if (new Set(values).size !== values.length) throw invalidModel('Expected unique integer categories.');
   return values.length === 0 ? null : { kind: 'integer', values, type };
 }
