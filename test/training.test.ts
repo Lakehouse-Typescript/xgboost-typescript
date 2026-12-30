@@ -27,6 +27,21 @@ const dvalid = matrix('label', 100, 2);
 const params: Params = { objective: 'binary:logistic', learningRate: 0.8 };
 
 describe('train', () => {
+  test('one-hot splits keep the first winning category and missing direction', () => {
+    const x = [[0], [0], [1], [1], [33], [33], [NaN], [NaN]];
+    const leaves = (label: number[]): number[] => {
+      const data = new DMatrix(x.slice(0, label.length), { label, featureTypes: ['c'] });
+      const { booster } = train({ maxDepth: 1 }, data, { numBoostRound: 1 });
+      return [...booster.predictLeaf([[0], [1], [2], [33], [NaN]])];
+    };
+    // Without any missing rows the two directions tie. Category 33 is in the second word.
+    assert.deepEqual(leaves([0, 0, 0, 0, 1, 1]), [1, 1, 1, 2, 1]);
+    assert.deepEqual(leaves([0, 0, 0, 0, 1, 1, 0, 0]), [1, 1, 1, 2, 1]);
+    assert.deepEqual(leaves([0, 0, 0, 0, 1, 1, 1, 1]), [1, 1, 1, 2, 2]);
+    // An empty category can isolate missing rows. The first such code is 2.
+    assert.deepEqual(leaves([0, 0, 0, 0, 0, 0, 1, 1]), [1, 1, 2, 1, 2]);
+  });
+
   test('equal gains across empty bins keep the first threshold in each scan direction', () => {
     const x = [[0], [1], [2], [3], [4], [NaN]];
     const data = new DMatrix(x, { label: [0, 0, 0, 0, 0, 0] });

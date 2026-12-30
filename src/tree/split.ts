@@ -63,6 +63,10 @@ export interface BinInfo {
   readonly isCat: Uint8Array | null;
 }
 
+function improves(best: SplitEntry, loss: number, feature: number): boolean {
+  return loss !== Infinity && loss !== -Infinity && (best.feature <= feature ? loss > best.lossChg : !(best.lossChg > loss));
+}
+
 /** Finds the best split of a single feature. */
 export class SplitScanner {
   readonly math: GainMath;
@@ -152,17 +156,12 @@ export class SplitScanner {
   }
 
   private update(
-    best: SplitEntry,
-    loss: number,
-    feature: number,
-    value: number,
-    defaultLeft: boolean,
-    isCat: boolean,
-    left: Float64Array,
-    right: Float64Array,
+    best: SplitEntry, loss: number, feature: number, value: number, defaultLeft: boolean, isCat: boolean,
+    left: Float64Array, right: Float64Array,
   ): boolean {
-    if (loss === Infinity || loss === -Infinity) return false;
-    if (!(best.feature <= feature ? loss > best.lossChg : !(best.lossChg > loss))) return false;
+    if (!improves(best, loss, feature)) {
+      return false;
+    }
     best.lossChg = loss;
     best.feature = feature;
     best.defaultLeft = defaultLeft;
@@ -374,18 +373,58 @@ export class SplitScanner {
     return false;
   }
 
-  private scanOneHot(
-    hist: readonly Float64Array[],
-    base: number,
-    cuts: Cuts,
-    fidx: number,
-    nid: number,
-    parent: Float64Array,
-    parentGain: number,
-    best: SplitEntry,
-  ): void {
-    const beg = cuts.ptrs[fidx]!;
-    const n = cuts.ptrs[fidx + 1]! - beg;
+  /** One target needs just two running sums. Try missing on the left first, as in the vector scan. */
+  private scanOneHotScalar(
+    hist: Float64Array, base: number, n: number, fidx: number, nid: number,
+    parent: Float64Array, parentGain: number, best: SplitEntry,
+  ): number {
+    const pg = parent[0]!;
+    const ph = parent[1]!;
+    const { minChildWeight: min, lambda } = this.math;
+    let g = 0;
+    let h = 0;
+    for (let p = 2 * base; p < 2 * (base + n); p += 2) {
+      g += hist[p]!;
+      h += hist[p + 1]!;
+    }
+    const mg = pg - g;
+    const mh = ph - h;
+    const directions = mg === 0 && mh === 0 ? 1 : 2;
+    let at = -1;
+    for (let i = 0; i < n; ++i) {
+      let rg = hist[2 * (base + i)]!;
+      let rh = hist[2 * (base + i) + 1]!;
+      for (let d = 0; d < directions; ++d) {
+        if (d === 1) {
+          rg += mg;
+          rh += mh;
+        }
+        const lh = ph - rh;
+        if (!(lh > 0 && rh > 0 && lh >= min && rh >= min)) {
+          continue;
+        }
+        const lg = pg - rg;
+        const gain = this.simple ? (lg * lg) / (lh + lambda) + (rg * rg) / (rh + lambda) : this.targetGain(nid, fidx, 0, lg, lh, rg, rh);
+        const loss = f32(gain - parentGain);
+        if (improves(best, loss, fidx)) {
+          at = i;
+          best.lossChg = loss;
+          best.feature = fidx;
+          best.defaultLeft = d === 0;
+          best.leftSum[0] = lg;
+          best.leftSum[1] = lh;
+          best.rightSum[0] = rg;
+          best.rightSum[1] = rh;
+        }
+      }
+    }
+    return at;
+  }
+
+  private scanOneHotVector(
+    hist: readonly Float64Array[], base: number, n: number, fidx: number, nid: number,
+    parent: Float64Array, parentGain: number, best: SplitEntry,
+  ): number {
     const { k } = this;
     const left = new Float64Array(2 * k);
     const right = new Float64Array(2 * k);
@@ -396,9 +435,10 @@ export class SplitScanner {
       for (let b = 0; b < n; ++b) s += h[2 * (base + b) + (t & 1)]!;
       missing[t] = parent[t]! - s;
     }
-    let updated = false;
+    const directions = missing.some((v) => v !== 0) ? 2 : 1;
+    let at = -1;
     for (let i = 0; i < n; ++i) {
-      for (let d = 0; d < 2; ++d) {
+      for (let d = 0; d < directions; ++d) {
         for (let t = 0; t < 2 * k; ++t) {
           let r = hist[t >> 1]![2 * (base + i) + (t & 1)]!;
           if (d === 1) r += missing[t]!;
@@ -406,14 +446,12 @@ export class SplitScanner {
           left[t] = parent[t]! - r;
         }
         const loss = f32(this.splitGain(nid, fidx, left, right) - parentGain);
-        if (this.update(best, loss, fidx, cuts.values[beg + i]!, d === 0, true, left, right)) updated = true;
+        if (this.update(best, loss, fidx, i, d === 0, true, left, right)) {
+          at = i;
+        }
       }
     }
-    if (updated) {
-      const bits = new Uint32Array(((n + 1 + 31) >>> 5) | 0);
-      bits[best.value >>> 5]! |= 1 << (best.value & 31);
-      best.catBits = bits;
-    }
+    return at;
   }
 
   private weightCat(g: number, h: number): number {
@@ -421,19 +459,14 @@ export class SplitScanner {
   }
 
   private scanPartition(
-    hist: readonly Float64Array[],
-    base: number,
-    cuts: Cuts,
-    fidx: number,
-    nid: number,
-    parent: Float64Array,
-    parentGain: number,
-    best: SplitEntry,
+    hist: readonly Float64Array[], base: number, cuts: Cuts, fidx: number, nid: number,
+    parent: Float64Array, parentGain: number, best: SplitEntry,
   ): void {
     const beg = cuts.ptrs[fidx]!;
     const n = cuts.ptrs[fidx + 1]! - beg;
     const { k } = this;
-    const scores = new Float64Array(n);
+    // Single-target scores are already rounded to float32. Only the sum across targets needs doubles.
+    const scores = k === 1 ? new Float32Array(n) : new Float64Array(n);
     for (let b = 0; b < n; ++b) {
       const p = 2 * (base + b);
       if (k === 1) {
@@ -490,8 +523,20 @@ export class SplitScanner {
     const base = histPtr[fidx]!;
     if (isCat !== null && isCat[fidx]) {
       const bins = cuts.ptrs[fidx + 1]! - cuts.ptrs[fidx]!;
-      if (bins < this.param.maxCatToOnehot) this.scanOneHot(hist, base, cuts, fidx, nid, parent, parentGain, best);
-      else this.scanPartition(hist, base, cuts, fidx, nid, parent, parentGain, best);
+      if (bins >= this.param.maxCatToOnehot) {
+        this.scanPartition(hist, base, cuts, fidx, nid, parent, parentGain, best);
+        return;
+      }
+      const at = this.k === 1
+        ? this.scanOneHotScalar(hist[0]!, base, bins, fidx, nid, parent, parentGain, best)
+        : this.scanOneHotVector(hist, base, bins, fidx, nid, parent, parentGain, best);
+      if (at !== -1) {
+        best.isCat = true;
+        best.value = cuts.values[cuts.ptrs[fidx]! + at]!;
+        const bits = new Uint32Array((bins + 32) >>> 5);
+        bits[best.value >>> 5]! |= 1 << (best.value & 31);
+        best.catBits = bits;
+      }
     } else if (this.k === 1) {
       if (this.scanScalar(hist[0]!, base, cuts, fidx, nid, parent, parentGain, false, best)) {
         this.scanScalar(hist[0]!, base, cuts, fidx, nid, parent, parentGain, true, best);
