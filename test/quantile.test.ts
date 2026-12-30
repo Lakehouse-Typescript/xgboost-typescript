@@ -17,8 +17,9 @@ import {
   type MatrixInput,
   type Params,
 } from '../src/index.ts';
+import { argsortStable, introsortIndex } from '../src/math/sort.ts';
 import { limits } from '../src/threads/pool.ts';
-import { cutAbove, QuantileSketch } from '../src/tree/quantile.ts';
+import { cutAbove, QuantileSketch, Summary } from '../src/tree/quantile.ts';
 import { failure, numbers } from './support/data.ts';
 
 interface Table {
@@ -104,6 +105,45 @@ async function warnings(work: () => unknown): Promise<string[]> {
 }
 
 describe('bins in place of values', () => {
+  test('weighted queues preserve the reference ranks and zero signs even for late ties', () => {
+    const n = 2048;
+    const weights = new Float32Array(n).fill(1);
+    // Adding both small weights first gives a different float32 sum.
+    weights[300] = 2 ** 24;
+    const cases: [number, number][][] = [
+      [],
+      [[300, -5], [611, -5]],
+      [[300, -5], [611, -5], [1200, -5]],
+      [[255, 0], [1600, -0]],
+    ];
+    for (const ties of cases) {
+      const values = Float32Array.from({ length: n }, (_, i) => (i * 577) % n + 1);
+      for (const [i, value] of ties) {
+        values[i] = value;
+      }
+      const order = Uint32Array.from(values, (_, i) => i);
+      introsortIndex(order, values);
+      const expected = new Summary();
+      expected.setFromSorted(values, weights, order, n);
+      const sketch = new QuantileSketch(n, n, false);
+      sketch.pushStrided(values, 0, 1, n, weights, 0);
+      const actual = sketch.finish(n);
+      assert.equal(actual.size, expected.size);
+      for (const key of ['value', 'wmin', 'rmin', 'rmax'] as const) {
+        assert.deepEqual(actual[key].subarray(0, actual.size), expected[key].subarray(0, expected.size));
+      }
+    }
+  });
+
+  test('radix ordering keeps equal scores in input order in both directions', () => {
+    const next = numbers(89);
+    const values = Float32Array.from({ length: 4099 }, () => Math.trunc(next() * 128 - 64));
+    values.set([-0, 0, Infinity, -Infinity, -0, 0]);
+    for (const descending of [false, true]) {
+      assert.deepEqual(argsortStable(values, descending), argsortStable(Float64Array.from(values), descending));
+    }
+  });
+
   test('unit weights preserve ranks across constant, binary and mixed queues', () => {
     const n = 8193;
     const maxBin = 8;

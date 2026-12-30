@@ -163,14 +163,49 @@ export function argsortStable(key: ArrayLike<number>, descending = false): Uint3
   return mergeSort(key, descending);
 }
 
+/**
+ * Order the values of a weighted sketch queue. Adding two weights is independent
+ * of their order. Three or more can round differently, and tied zeros can change
+ * the sign of a cut, so those queues need the reference permutation.
+ */
+export function orderWeighted(values: Float32Array, n: number): Uint32Array {
+  // Avoid sorting twice on discrete columns. The full check below decides correctness.
+  const sample = 128;
+  const tryRadix = n >= LEAST && new Set(values.subarray(0, sample)).size === sample;
+  const order = tryRadix ? argsortFloats(values.subarray(0, n), false) : null;
+  if (order !== null && interchangeableTies(values, order)) {
+    return order;
+  }
+  const idx = order ?? new Uint32Array(n);
+  for (let i = 0; i < n; ++i) {
+    idx[i] = i;
+  }
+  introsortIndex(idx, values);
+  return idx;
+}
+
+function interchangeableTies(values: Float32Array, order: Uint32Array): boolean {
+  let previous = values[order[0]!]!;
+  let tied = false;
+  for (let i = 1; i < order.length; ++i) {
+    const v = values[order[i]!]!;
+    if (v === previous && (tied || v === 0)) {
+      return false;
+    }
+    tied = v === previous;
+    previous = v;
+  }
+  return true;
+}
+
 /** The same by the bits of the numbers, 11 per pass. Returns null when one of them is NaN. */
 function argsortFloats(key: Float32Array, descending: boolean): Uint32Array | null {
   const n = key.length;
   const bits = new Uint32Array(key.buffer, key.byteOffset, n);
-  let from = new Uint32Array(n);
-  let to = new Uint32Array(n);
-  let order = new Uint32Array(n);
-  let next = new Uint32Array(n);
+  const from = new Uint32Array(n);
+  const to = new Uint32Array(n);
+  const order = new Uint32Array(n);
+  const next = new Uint32Array(n);
   const [low, middle, high] = places;
   for (const count of places) count.fill(0);
   const flip = descending ? -1 : 0;
@@ -183,23 +218,27 @@ function argsortFloats(key: Float32Array, descending: boolean): Uint32Array | nu
     k ^= (k >> 31) | 0x80000000;
     k = (k ^ flip) >>> 0;
     from[i] = k;
-    order[i] = i;
     ++low[k & 2047]!;
     ++middle[(k >>> 11) & 2047]!;
     ++high[k >>> 22]!;
   }
   toPlaces();
-  places.forEach((place, pass) => {
-    const shift = 11 * pass;
-    for (let i = 0; i < n; ++i) {
-      const k = from[i]!;
-      const at = place[(k >>> shift) & 2047]!++;
-      to[at] = k;
-      next[at] = order[i]!;
-    }
-    [from, to] = [to, from];
-    [order, next] = [next, order];
-  });
+  // The first pass starts in index order. The last only needs to emit indices.
+  for (let i = 0; i < n; ++i) {
+    const k = from[i]!;
+    const at = low[k & 2047]!++;
+    to[at] = k;
+    order[at] = i;
+  }
+  for (let i = 0; i < n; ++i) {
+    const k = to[i]!;
+    const at = middle[(k >>> 11) & 2047]!++;
+    from[at] = k;
+    next[at] = order[i]!;
+  }
+  for (let i = 0; i < n; ++i) {
+    order[high[from[i]! >>> 22]!++] = next[i]!;
+  }
   return order;
 }
 

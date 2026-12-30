@@ -2,7 +2,7 @@
  * Weighted quantile sketch. Every arithmetic step is rounded to single precision in the order the
  * reference implementation uses, which makes the resulting histogram cuts identical.
  */
-import { introsortIndex, sortFloats } from '../math/sort.ts';
+import { orderWeighted, sortFloats } from '../math/sort.ts';
 
 const f32 = Math.fround;
 
@@ -543,9 +543,7 @@ export class QuantileSketch {
       this.runs = 0;
     } else {
       const n = this.qn;
-      const order = new Uint32Array(n);
-      for (let i = 0; i < n; ++i) order[i] = i;
-      introsortIndex(order, this.qv);
+      const order = orderWeighted(this.qv, n);
       tmp.setFromSorted(this.qv, this.qw, order, n);
     }
     this.qn = 0;
