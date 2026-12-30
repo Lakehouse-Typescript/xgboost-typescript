@@ -1,7 +1,7 @@
 /** Row and column sampling with the random streams of the reference implementation. */
 import { logf, FLT_MAX, RT_EPS } from '../math/float.ts';
 import { Mt19937, RowSamplingRng, shuffle } from '../math/random.ts';
-import { argsortStable, introsort } from '../math/sort.ts';
+import { argsortStable, introsort, sortFloats } from '../math/sort.ts';
 import { isShared, sharedFloat32 } from '../threads/memory.ts';
 import { limits, parallel, threads, type Kind } from '../threads/pool.ts';
 import type { TreeParams } from './params.ts';
@@ -115,6 +115,7 @@ export class RowSampler {
     const { n, k, data } = split;
     const lambda = f32(0.1);
     const mag = new Float32Array(n);
+    let hasNaN = false;
     for (let i = 0; i < n; ++i) {
       let s = 0;
       for (let t = 0; t < k; ++t) {
@@ -122,11 +123,20 @@ export class RowSampler {
         const h = data[2 * (t * n + i) + 1]!;
         s = f32(s + f32(f32(g * g) + f32(lambda * f32(h * h))));
       }
+      if (s !== s) {
+        hasNaN = true;
+      }
       mag[i] = Math.sqrt(s);
     }
-    const sorted = mag.slice();
-    introsort(sorted);
-    const csum = new Float32Array(n);
+    // Squared magnitudes cannot produce -0. Only NaN needs the reference sort's ordering.
+    let sorted = mag.slice();
+    let csum = new Float32Array(n);
+    if (hasNaN) {
+      introsort(sorted);
+    } else if (sortFloats(sorted, csum, n) === csum) {
+      // Reuse whichever buffer the sort left free for the cumulative sums.
+      [sorted, csum] = [csum, sorted];
+    }
     let acc = sorted[0]!;
     csum[0] = acc;
     for (let i = 1; i < n; ++i) csum[i] = acc = f32(acc + sorted[i]!);

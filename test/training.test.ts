@@ -194,6 +194,27 @@ describe('train', () => {
     assert.deepEqual(Object.keys(booster.featureImportance('weight')), ['c']);
   });
 
+  test('gradient sampling keeps the same rows and weights across the radix sort cutoff', () => {
+    // Keep the sample size fixed and pad with zero gradients after the rows that can be sampled.
+    const run = (n: number, first = 0): Booster => {
+      const data = new DMatrix(Array.from({ length: n }, (_, i) => [i % 11]));
+      const grad = Float32Array.from({ length: n }, (_, i) => (i < 1199 ? ((i % 11) - 5) * ((i * 17) % 47) / 47 : -0));
+      const hess = Float32Array.from({ length: n }, (_, i) => (i < 1199 ? 1 + (i % 3) / 3 : 0));
+      grad[0] = first;
+      const booster = new Booster({ baseScore: 0, maxDepth: 2, seed: 3, subsample: 600 / n, samplingMethod: 'gradient_based' });
+      for (let i = 0; i < 3; ++i) {
+        booster.boost(data, { grad, hess });
+      }
+      return booster;
+    };
+    const small = run(1199);
+    assert.notEqual(small.predict([[3]])[0], 0);
+    assert.deepEqual(run(1200).save(), small.save());
+    assert.deepEqual(run(5000).save(), small.save());
+    // The reference sort leaves this NaN inside the prefix used for the threshold.
+    assert.equal(run(5000, NaN).predict([[3]])[0], 0);
+  });
+
   test('continuing looks for a new best round', () => {
     const options = { numBoostRound: 200, evals: { valid: dvalid }, earlyStoppingRounds: 2 };
     const first = train({ ...params, learningRate: 1 }, dtrain, options).booster;
