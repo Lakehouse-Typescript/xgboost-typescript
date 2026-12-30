@@ -218,11 +218,17 @@ function search(o: Own, unit: number): void {
     });
   }
   const width = 2 * k + 1;
-  const sums = o.sums.subarray(node * width, (node + 1) * width);
+  const start = node * width;
+  const sums = o.sums.subarray(start, start + 2 * k);
+  const gain = o.sums[start + 2 * k]!;
   const nCol = histPtr.length - 1;
   scanner.bounds.load(0, o.bounds, 2 * k * node);
   const { split } = makeEntry(0, 0, k);
-  for (const f of own) if (marks[node * nCol + f] === 1) scanner.scan(hist, o.info, f, 0, sums.subarray(0, 2 * k), sums[2 * k]!, split);
+  for (const f of own) {
+    if (marks[node * nCol + f] === 1) {
+      scanner.scan(hist, o.info, f, 0, sums, gain, split);
+    }
+  }
   units[at + 7] = split.feature;
   o.losses[unit] = split.lossChg;
 }

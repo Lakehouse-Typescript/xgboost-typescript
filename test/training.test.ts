@@ -27,6 +27,20 @@ const dvalid = matrix('label', 100, 2);
 const params: Params = { objective: 'binary:logistic', learningRate: 0.8 };
 
 describe('train', () => {
+  test('equal gains across empty bins keep the first threshold in each scan direction', () => {
+    const x = [[0], [1], [2], [3], [4], [NaN]];
+    const data = new DMatrix(x, { label: [0, 0, 0, 0, 0, 0] });
+    const leaves = (grad: number[]) => {
+      const { booster } = train({ maxDepth: 1, minChildWeight: 2 }, data, {
+        numBoostRound: 1,
+        customObjective: () => ({ grad, hess: grad.map((g) => Number(g !== 0)) }),
+      });
+      return [...booster.predictLeaf(data)];
+    };
+    assert.deepEqual(leaves([-4, -4, 0, 0, 4, 4]), [1, 1, 2, 2, 2, 2]);
+    assert.deepEqual(leaves([-4, 0, 0, 4, 4, -4]), [1, 1, 1, 2, 2, 1]);
+  });
+
   test('returns the history of all data sets', () => {
     const { history, bestIteration, booster } = train({ ...params, evalMetric: ['error', 'auc'] }, dtrain, {
       numBoostRound: 7,

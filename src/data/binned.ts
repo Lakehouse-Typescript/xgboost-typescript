@@ -207,12 +207,14 @@ class BinFinder {
       const s = this.slot(v);
       let lo = from[s]!;
       let hi = from[s + 1]!;
-      while (lo < hi) {
+      while (hi - lo > 1) {
         const mid = (lo + hi) >>> 1;
         if (bounds[mid]! <= v) lo = mid + 1;
         else hi = mid;
       }
-      out[o + i] = lo;
+      // Most slots have at most one boundary. In an empty slot the next
+      // boundary, if any, belongs to a later slot and must be greater than v.
+      out[o + i] = lo + Number(lo < bounds.length && bounds[lo]! <= v);
     }
   }
 }

@@ -2,7 +2,7 @@
 import { invalidData, invalidParam } from '../errors.ts';
 import { threads } from '../threads/pool.ts';
 import { cutAbove, QuantileSketch } from '../tree/quantile.ts';
-import { columnSizes, type ColumnMatrix, type DenseMatrix, type FeatureMatrix, type SparseMatrix } from './matrix.ts';
+import type { ColumnMatrix, DenseMatrix, FeatureMatrix, SparseMatrix } from './matrix.ts';
 import { sketchTogether } from './team.ts';
 
 /** First category value that single precision cannot tell apart from its neighbour. */
@@ -22,6 +22,7 @@ export interface Cuts {
 
 export interface SketchInput {
   readonly data: FeatureMatrix;
+  readonly sizes: Float64Array;
   readonly isCat: Uint8Array | null;
   readonly weights: Float32Array | null;
   /** Row offsets of query groups, whose weights may take the place of those of rows. */
@@ -127,8 +128,54 @@ export function findNegativeZeros(m: FeatureMatrix, begin: number, end: number, 
 /** Empty numerical columns get the same upper boundary as an empty summary. */
 const EMPTY_CUTS = [cutAbove(0)] as const;
 
-/** A sketch, the final cuts for at most one value, or the largest category so far. */
-type ColumnState = QuantileSketch | readonly number[] | number;
+/**
+ * When every value fits in its own bin, no rank can be pruned. Only the distinct
+ * values with nonzero weight matter. Columns with -0 still need the sketch's tie order.
+ */
+class SmallColumn {
+  private readonly values: Float32Array;
+  private size = 0;
+
+  constructor(n: number) {
+    this.values = new Float32Array(n);
+  }
+
+  push(v: number, w: number): void {
+    if (w !== 0) {
+      this.values[this.size++] = v;
+    }
+  }
+
+  pushStrided(values: Float32Array, at: number, stride: number, n: number, weights: Float32Array | null, row: number): void {
+    for (let i = 0; i < n; ++i, at += stride) {
+      const v = values[at]!;
+      if (v === v) {
+        this.push(v, weights === null ? 1 : weights[row + i]!);
+      }
+    }
+  }
+
+  finish(): ColumnCuts {
+    const { size } = this;
+    if (size === 0) {
+      return EMPTY_CUTS;
+    }
+    const values = size === this.values.length ? this.values : this.values.subarray(0, size);
+    values.sort();
+    // The first value has no cut below it. The last bin ends above the maximum.
+    let n = 0;
+    for (let i = 1; i < size; ++i) {
+      if (values[i]! > values[i - 1]!) {
+        values[n++] = values[i]!;
+      }
+    }
+    values[n++] = cutAbove(values[size - 1]!);
+    return n === values.length ? values : values.subarray(0, n);
+  }
+}
+
+/** A numerical column, the final cuts for at most one value, or the largest category so far. */
+type ColumnState = QuantileSketch | SmallColumn | readonly number[] | number;
 
 /** Sketches the columns from `begin` to `end` on rows that come in any number of parts. */
 export class Sketcher {
@@ -141,9 +188,15 @@ export class Sketcher {
     this.maxBins = maxBins;
     for (let f = begin; f < end; ++f) {
       const n = sizes[f]!;
-      if (isCat?.[f]) this.columns.push(0);
-      else if (n <= 1) this.columns.push(EMPTY_CUTS);
-      else this.columns.push(new QuantileSketch(n, maxBins, !weighted && !signedZero[f]));
+      if (isCat?.[f]) {
+        this.columns.push(0);
+      } else if (n <= 1) {
+        this.columns.push(EMPTY_CUTS);
+      } else if (n <= maxBins && !signedZero[f]) {
+        this.columns.push(new SmallColumn(n));
+      } else {
+        this.columns.push(new QuantileSketch(n, maxBins, !weighted && !signedZero[f]));
+      }
     }
   }
 
@@ -154,7 +207,12 @@ export class Sketcher {
   }
 
   finish(): ColumnCuts[] {
-    return this.columns.map((s) => (s instanceof QuantileSketch ? columnCuts(s, this.maxBins) : s));
+    return this.columns.map((s) => {
+      if (s instanceof QuantileSketch) {
+        return columnCuts(s, this.maxBins);
+      }
+      return s instanceof SmallColumn ? s.finish() : s;
+    });
   }
 
   private pushSparse({ nRow, indptr, indices, values }: SparseMatrix, weights: Float32Array | null): void {
@@ -167,8 +225,9 @@ export class Sketcher {
         if (c >= columns.length) break;
         const v = values[j]!;
         const s = columns[c]!;
-        if (s instanceof QuantileSketch) s.push(v, w);
-        else if (typeof s === 'number') {
+        if (s instanceof QuantileSketch || s instanceof SmallColumn) {
+          s.push(v, w);
+        } else if (typeof s === 'number') {
           checkCategory(v);
           if (v > s) columns[c] = Math.trunc(v);
         } else if (w !== 0) {
@@ -187,7 +246,7 @@ export class Sketcher {
       for (let c = 0; c < columns.length; ++c) {
         const s = columns[c]!;
         let p = b * nCol + begin + c;
-        if (s instanceof QuantileSketch) {
+        if (s instanceof QuantileSketch || s instanceof SmallColumn) {
           s.pushStrided(values, p, nCol, n, weights, b);
           continue;
         }
@@ -239,7 +298,7 @@ export function checkMaxBin(maxBins: number): void {
 export function sketchCuts(input: SketchInput, maxBins: number, hessian: Float32Array | null = null): Cuts {
   checkMaxBin(maxBins);
   const weights = rowWeights(input, input.data.nRow);
-  return sketch(input.data, input.isCat, hessian === null ? weights : mergeWeights(hessian, weights), maxBins, columnSizes(input.data));
+  return sketch(input.data, input.isCat, hessian === null ? weights : mergeWeights(hessian, weights), maxBins, input.sizes);
 }
 
 /** Sketches columns that are sorted by value, weighting each row by its hessian. */

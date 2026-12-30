@@ -6,7 +6,7 @@ import { Kept } from '../threads/memory.ts';
 import { threads } from '../threads/pool.ts';
 import { Categories } from './categories.ts';
 import { linearColumns, type LinearColumns } from './linear.ts';
-import { shapeOf, sortColumns, toColumns, type BinnedRows, type ColumnMatrix, type FeatureMatrix } from './matrix.ts';
+import { shapeOf, sortColumns, toColumns, type BinnedRows, type ColumnMatrix, type FeatureMatrix, type Shape } from './matrix.ts';
 import { QuantizedMatrix } from './quantized.ts';
 import { sharedColumns, sharedRows, sortTogether } from './team.ts';
 
@@ -41,6 +41,8 @@ export class Dataset {
 
   /** Bins of the `hist` tree method by their number. */
   private readonly bins = new Map<number, Bins>();
+  /** Sketching and binning need the same counts of present values per column. */
+  private shape: Shape | null = null;
   /** Bins of the `approx` tree method. They depend on the gradient of the model that made them. */
   private approx: (Bins & { readonly maxBin: number }) | null = null;
   private byColumn: ColumnMatrix | null = null;
@@ -80,17 +82,22 @@ export class Dataset {
     return threads(table.values.length) > 1 ? (this.forThreads() as FeatureMatrix) : table;
   }
 
+  private binShape(data: FeatureMatrix): Shape {
+    return (this.shape ??= shapeOf(data));
+  }
+
   /** Makes the bins, if need be in the memory of others that are out of use. */
   private make({ cuts, made }: Bins, spare: BinnedMatrix | null = null): BinnedMatrix {
     return made.get(() => {
       const data = this.forBins();
-      return new BinnedMatrix(shapeOf(data), cuts, this.isCat, false, spare).push(data);
+      return new BinnedMatrix(this.binShape(data), cuts, this.isCat, false, spare).push(data);
     }, (bins) => bins.suits());
   }
 
   private sketch(maxBin: number, hessian: Float32Array | null = null): Cuts {
     const { isCat, weights, groupPtr } = this;
-    return sketchCuts({ data: this.forBins(), isCat, weights, groupPtr }, maxBin, hessian);
+    const data = this.forBins();
+    return sketchCuts({ data, sizes: this.binShape(data).sizes, isCat, weights, groupPtr }, maxBin, hessian);
   }
 
   /** Most bins of a column, when the data came with bins. */
@@ -131,7 +138,7 @@ export class Dataset {
       cuts = extendCuts(given, isCat, highest);
     }
     this.sharedData.drop();
-    return new QuantizedMatrix(new BinnedMatrix(shapeOf(table), cuts, isCat, true).push(table), maxBin);
+    return new QuantizedMatrix(new BinnedMatrix(this.binShape(table), cuts, isCat, true).push(table), maxBin);
   }
 
   private binsFor(maxBin: number): Bins {

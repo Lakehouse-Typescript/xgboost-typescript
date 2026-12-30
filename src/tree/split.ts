@@ -209,21 +209,31 @@ export class SplitScanner {
     for (let p = first, end = first + n * step; p !== end; p += step) {
       const g = hist[p]!;
       const h = hist[p + 1]!;
-      if (g === 0 && h === 0 && p !== first) continue;
+      if (!simple && g === 0 && h === 0) {
+        continue;
+      }
       sg += g;
       sh += h;
       const og = pg - sg;
       const oh = ph - sh;
-      if (!(sh > 0 && oh > 0 && sh >= mcw && oh >= mcw)) continue;
+      // Check the gain bound before testing weights or dividing. For plain gains this
+      // also avoids branching on empty bins: a repeated sum cannot beat the first cut.
+      const a = sh + lambda;
+      const b = oh + lambda;
+      if (simple && sg * sg * b + og * og * a < limit * (a * b)) {
+        continue;
+      }
+      if (!(sh > 0 && oh > 0 && sh >= mcw && oh >= mcw)) {
+        continue;
+      }
       let gain: number;
       if (simple) {
-        const a = sh + lambda;
-        const b = oh + lambda;
-        // Compares without the two divisions.
-        if (sg * sg * b + og * og * a < limit * (a * b)) continue;
         gain = (sg * sg) / a + (og * og) / b;
-      } else if (backward) gain = this.targetGain(nid, fidx, 0, og, oh, sg, sh);
-      else gain = this.targetGain(nid, fidx, 0, sg, sh, og, oh);
+      } else if (backward) {
+        gain = this.targetGain(nid, fidx, 0, og, oh, sg, sh);
+      } else {
+        gain = this.targetGain(nid, fidx, 0, sg, sh, og, oh);
+      }
       const loss = f32(gain - parentGain);
       if (loss === Infinity || loss === -Infinity) continue;
       if (strict || at !== -1 ? loss > bestLoss : !(bestLoss > loss)) {

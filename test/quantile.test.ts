@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { datasetOf } from '../src/api/dmatrix.ts';
-import { sketchCutsSorted } from '../src/data/cuts.ts';
+import { makeBinner } from '../src/data/binned.ts';
+import { joinCuts, sketchCutsSorted } from '../src/data/cuts.ts';
 import {
   Booster,
   cv,
@@ -103,6 +104,56 @@ async function warnings(work: () => unknown): Promise<string[]> {
 }
 
 describe('bins in place of values', () => {
+  test('dense bin lookup handles empty slots, clustered cuts and values outside the range', () => {
+    const samples = [-1000, -5, -1, 0, 0.001, 0.002, 0.003, 0.004, 1, 5, 1000, NaN];
+    const nRow = 300;
+    const values = Float32Array.from({ length: nRow }, (_, i) => samples[i % samples.length]!);
+    const data = { kind: 'dense' as const, nRow, nCol: 1, nnz: nRow - 25, values };
+    for (const column of [[1], [0, 5], [-5, 0, 0.001, 0.002, 0.003, 0.004, 5, 10]]) {
+      const cuts = joinCuts([column]);
+      const bins = new Uint8Array(nRow);
+      makeBinner({ data, cuts, bins, isCat: null, stride: nRow }).assign(0, nRow);
+      assert.deepEqual(bins, Uint8Array.from(values, (v) => {
+        if (Number.isNaN(v)) {
+          return column.length;
+        }
+        const first = cuts.values.findIndex((cut) => cut > v);
+        return first < 0 ? column.length - 1 : first;
+      }));
+    }
+  });
+
+  test('columns that fit in maxBin keep distinct cuts across rows, batches and zero weights', async () => {
+    const t: Table = {
+      n: 6, m: 5, types: ['q', 'q', 'q', 'q', 'c'],
+      label: [1, 2, 3, 4, 5, 6], weight: [1, 2, 0, 1, 0, 3],
+      x: Float32Array.of(
+        7,  2, NaN, -1, 1,
+        1,  2, NaN, -0, 0,
+        NaN, 99, 4, NaN, 2,
+        4, -3, NaN,  0, 1,
+        NaN, NaN, 5, NaN, 0,
+        2, NaN, NaN,  3, 0,
+      ),
+    };
+    const options = { maxBin: 4, featureTypes: t.types };
+    const expected = {
+      ptrs: Uint32Array.of(0, 4, 6, 7, 10, 13),
+      values: Float32Array.of(2, 4, 7, cutAbove(7), 2, cutAbove(2), cutAbove(0), -0, 3, cutAbove(3), 0, 1, 2),
+      hasCategorical: true,
+    };
+    for (const sparse of [false, true]) {
+      const input = sparse ? csr(t) : whole(t);
+      const direct = new QuantileDMatrix(input, { ...options, weight: t.weight });
+      const batch = await QuantileDMatrix.fromBatches(() => split(t, 2, sparse), options);
+      for (const d of [direct, batch]) {
+        assert.deepEqual(datasetOf(d).cuts(4), expected);
+      }
+      const unweighted = datasetOf(new QuantileDMatrix(input, options)).cuts(4);
+      assert.deepEqual(unweighted.values, Float32Array.of(2, 4, 7, cutAbove(7), 2, 99, cutAbove(99), 5, cutAbove(5), -0, 3, cutAbove(3), 0, 1, 2));
+    }
+  });
+
   test('empty and singleton columns keep their cuts across layouts and batches', async () => {
     const n = 4097;
     const m = 6;
