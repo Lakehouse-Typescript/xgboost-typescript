@@ -2,7 +2,7 @@
 import { ParamGroup, type Args } from '../config/spec.ts';
 import type { Dataset } from '../data/dataset.ts';
 import { sumPairs, type LinearColumns } from '../data/linear.ts';
-import { fillRows } from '../data/matrix.ts';
+import type { DenseMatrix } from '../data/matrix.ts';
 import { invalidData, invalidModel, invalidParam, unsupported } from '../errors.ts';
 import { integer, member, numbers, optional, type Json, type JsonObject } from '../io/json.ts';
 import { formatG } from '../math/format.ts';
@@ -24,8 +24,6 @@ import type {
 } from './booster.ts';
 
 const f32 = Math.fround;
-/** Rows that prediction passes through a column. */
-const ROWS_AT_ONCE = 256;
 const MIN_HESS = f32(1e-5);
 
 const LINEAR_PARAMS = {
@@ -259,6 +257,49 @@ export class GBLinear implements GradientBooster {
     }
   }
 
+  /** Four independent sums keep the feature order and single precision rounding of each row. */
+  private denseMargins(data: Dataset, { nRow, values, nnz }: DenseMatrix, out: Float32Array): Float32Array {
+    const { numFeature: width, outputs } = this.state;
+    const w = this.weights;
+    const complete = nnz === values.length ? nRow : 0;
+    let r = 0;
+    let i = 0;
+    for (; r + 3 < complete; r += 4, i += 4 * width) {
+      for (let g = 0; g < outputs; ++g) {
+        const bias = w[width * outputs + g]!;
+        let a = f32(bias + this.margin(data, r, g));
+        let b = f32(bias + this.margin(data, r + 1, g));
+        let c = f32(bias + this.margin(data, r + 2, g));
+        let d = f32(bias + this.margin(data, r + 3, g));
+        for (let f = 0, j = g; f < width; ++f, j += outputs) {
+          const weight = w[j]!;
+          a = f32(a + f32(values[i + f]! * weight));
+          b = f32(b + f32(values[i + f + width]! * weight));
+          c = f32(c + f32(values[i + f + 2 * width]! * weight));
+          d = f32(d + f32(values[i + f + 3 * width]! * weight));
+        }
+        out[r * outputs + g] = a;
+        out[(r + 1) * outputs + g] = b;
+        out[(r + 2) * outputs + g] = c;
+        out[(r + 3) * outputs + g] = d;
+      }
+    }
+    // Process the tail and inputs with missing values a row at a time.
+    for (; r < nRow; ++r, i += width) {
+      for (let g = 0; g < outputs; ++g) {
+        let sum = f32(w[width * outputs + g]! + this.margin(data, r, g));
+        for (let f = 0; f < width; ++f) {
+          const v = values[i + f]!;
+          if (v === v) {
+            sum = f32(sum + f32(v * w[f * outputs + g]!));
+          }
+        }
+        out[r * outputs + g] = sum;
+      }
+    }
+    return out;
+  }
+
   predictMargin(data: Dataset, range: RoundRange): Float32Array {
     this.allRounds(range);
     this.init();
@@ -288,22 +329,7 @@ export class GBLinear implements GradientBooster {
       }
       return out;
     }
-    // Column by column in blocks of rows, so that no sum has to wait for its previous step.
-    const { values } = m;
-    for (let b = 0; b < data.nRow; b += ROWS_AT_ONCE) {
-      const e = Math.min(b + ROWS_AT_ONCE, data.nRow);
-      for (let g = 0; g < outputs; ++g) {
-        for (let r = b; r < e; ++r) out[r * outputs + g] = w[numFeature * outputs + g]! + this.margin(data, r, g);
-        for (let f = 0; f < numFeature; ++f) {
-          const weight = w[f * outputs + g]!;
-          for (let r = b, at = b * numFeature + f, o = b * outputs + g; r < e; ++r, at += numFeature, o += outputs) {
-            const v = values[at]!;
-            if (v === v) out[o]! += f32(v * weight);
-          }
-        }
-      }
-    }
-    return out;
+    return this.denseMargins(data, m, out);
   }
 
   predictLeaf(): LeafPrediction {
@@ -332,13 +358,21 @@ export class GBLinear implements GradientBooster {
       }
       return out;
     }
-    const row = new Float32Array(data.nCol);
-    for (let r = 0; r < data.nRow; ++r) {
-      fillRows(m, r, r + 1, row);
+    const { values } = m;
+    if (outputs === 1 && m.nnz === values.length) {
+      for (let r = 0, i = 0, at = 0; r < data.nRow; ++r) {
+        for (let f = 0; f < numFeature; ++f) {
+          out[at++] = values[i++]! * w[f]!;
+        }
+        out[at++] = w[numFeature]! + this.margin(data, r, 0);
+      }
+      return out;
+    }
+    for (let r = 0, i = 0; r < data.nRow; ++r, i += numFeature) {
       for (let g = 0; g < outputs; ++g) {
         const at = (r * outputs + g) * cols;
         for (let f = 0; f < numFeature; ++f) {
-          const v = row[f]!;
+          const v = values[i + f]!;
           if (v === v) out[at + f] = v * w[f * outputs + g]!;
         }
         out[at + numFeature] = w[numFeature * outputs + g]! + this.margin(data, r, g);

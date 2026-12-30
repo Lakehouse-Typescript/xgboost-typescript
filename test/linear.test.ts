@@ -153,6 +153,27 @@ describe('the columns for linear models', () => {
   });
 });
 
+test('dense linear margins and contributions match sparse rows, including partial blocks', () => {
+  const next = numbers(42);
+  const x = Array.from({ length: 32 }, () => Array.from({ length: 5 }, next));
+  for (const outputs of [1, 3]) {
+    const booster = new Booster({ booster: 'gblinear' });
+    booster.update(new DMatrix(x, { label: x.map(() => Array.from({ length: outputs }, next)) }));
+    for (const rows of [1, 4, 9, 10, 259]) {
+      const shape = [rows, 5] as const;
+      const baseMargin = { data: Float32Array.from({ length: rows * outputs }, next), shape: [rows, outputs] as const };
+      for (const missing of [0, 0.2]) {
+        const dense = table(rows, 5, missing);
+        const { values, indices, indptr } = toRows(dense);
+        const a = new DMatrix({ data: dense.values, shape }, { baseMargin });
+        const b = new DMatrix({ format: 'csr', data: values, indices, indptr, shape }, { baseMargin });
+        assert.deepEqual(booster.predict(a, { outputMargin: true }), booster.predict(b, { outputMargin: true }));
+        assert.deepEqual(booster.predictContributions(a), booster.predictContributions(b));
+      }
+    }
+  }
+});
+
 describe('weights are those of XGBoost 3.5.0', () => {
   const ROWS = 5000;
   const x = (gaps: boolean): Float32Array =>
