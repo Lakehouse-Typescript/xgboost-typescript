@@ -2,7 +2,7 @@
 
 Train gradient-boosted trees in Node.js or a browser to classify records or predict numeric values. Use SHAP to see how each feature affects a prediction. Exchange models with Python using JSON or UBJSON.
 
-Node.js 20+ · [`xgboost-typescript` on npm](https://www.npmjs.com/package/xgboost-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/FEATURES.md) · [Model training and Python interoperability](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notices](NOTICE)
+Node.js 20+ · [`xgboost-typescript` on npm](https://www.npmjs.com/package/xgboost-typescript) · [Quick start](#quick-start) · [Next step](#compare-input-formats) · [Features](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/FEATURES.md) · [Model training and Python interoperability](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notices](NOTICE)
 
 ## Quick start
 
@@ -135,3 +135,7 @@ console.log(model.booster.dump()[0]);
 ```
 
 </details>
+
+## Compare input formats
+
+The [columnar training example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/independent-packages.md#train-on-columns) trains with Arrow chunks and a sliced DataFusion batch. Compare both sets of predictions with the plain-array result, including the row with a missing value.
