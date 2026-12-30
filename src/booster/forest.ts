@@ -40,12 +40,13 @@ const CATEGORICAL = 2;
 const MOST_WORDS = 1 << 19;
 
 type Descend = (at: number, end: number, records: number, x: number, stride: number) => void;
+type DescentKernels = Record<'root' | 'rootRight' | 'descend' | 'descendRight' | 'descendMixed', Descend>;
 
 /**
  * Moves all rows of a block one level down: `at[r] = 2 * at[r] + 2 - (row r goes left)`. Rows take the
  * same steps, without branches to predict, and no step has to wait for the previous one of its row.
  */
-const instantiate = reuse(compile<{ descend: Descend; descendRight: Descend; descendMixed: Descend }>(() => {
+const instantiate = reuse(compile<DescentKernels>(() => {
   const [at, end, records, x, stride, i, record, choice, v, left, table, code] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const;
   const step = [
     LOOP,
@@ -57,11 +58,22 @@ const instantiate = reuse(compile<{ descend: Descend; descendRight: Descend; des
     ...[get(at), i32.constant(4), i32.add, tee(at), get(end), i32.less, branchIf(0)],
     END,
   ];
-  const numbers = (missingLeft: boolean) => [
-    ...step,
-    ...[get(at), get(i), i32.constant(1), i32.shiftLeft, i32.constant(2), i32.add],
+  // Testing the magnitude bits against infinity avoids a branch on unordered
+  // comparisons when a numerical split can send missing values left.
+  const missing = [i32.constant(0x7f800000), get(v), i32.reinterpretF32, i32.constant(0x7fffffff), i32.and, i32.less];
+  // All rows start at the same split. The first pass writes their initial
+  // positions directly instead of looking up a block of zeros.
+  const first = [
+    get(records), tee(record), i32.load(), set(choice),
+    get(x), get(choice), i32.constant(-4), i32.and, i32.add, set(x),
+    LOOP, get(x), F.load(), set(v),
+  ];
+  const numbers = (missingLeft: boolean, root = false) => [
+    ...(root ? first : step),
+    get(at),
+    ...(root ? [i32.constant(2)] : [get(i), i32.constant(1), i32.shiftLeft, i32.constant(2), i32.add]),
     ...[get(v), get(record), F.load(4), F.less],
-    ...(missingLeft ? [get(v), get(v), F.notEqual, get(choice), i32.and, i32.or] : []),
+    ...(missingLeft ? [...missing, get(choice), i32.and, i32.or] : []),
     ...[i32.sub, i32.store()],
     ...next,
   ];
@@ -80,6 +92,8 @@ const instantiate = reuse(compile<{ descend: Descend; descendRight: Descend; des
   ];
   const params = [I32, I32, I32, I32, I32];
   return [
+    { name: 'root', params, locals: [[3, I32], [1, F32]], code: numbers(true, true) },
+    { name: 'rootRight', params, locals: [[3, I32], [1, F32]], code: numbers(false, true) },
     { name: 'descend', params, locals: [[3, I32], [1, F32]], code: numbers(true) },
     { name: 'descendRight', params, locals: [[3, I32], [1, F32]], code: numbers(false) },
     { name: 'descendMixed', params, locals: [[3, I32], [1, F32], [3, I32]], code: mixed },
@@ -105,6 +119,8 @@ class TopLevels {
   readonly thresholds: Float32Array;
   /** Node of the tree at every position below the last level. */
   readonly nodes: Int32Array;
+  /** Scalar leaf value at each final position, when no more steps are needed. */
+  readonly leaves: Float32Array | null;
   /** True when some nodes below the last level are no leaves. */
   readonly deeper: boolean;
   /** Position of the next bit set. */
@@ -119,12 +135,17 @@ class TopLevels {
     // Nothing is less than NaN: rows pass positions below a leaf on the right.
     this.categorical = tree.hasCategorical();
     // NaN already compares false when every split sends missing values right.
-    this.kernel = this.categorical ? 'descendMixed' : tree.defaultLeft.includes(1) ? 'descend' : 'descendRight';
+    if (this.categorical) {
+      this.kernel = 'descendMixed';
+    } else {
+      this.kernel = tree.defaultLeft.includes(1) ? 'descend' : 'descendRight';
+    }
     this.free = RECORD * this.inner;
     const words = this.categorical ? tree.catBits.reduce((n, bits) => n + (bits?.length ?? 0) + 2, 0) : 0;
     this.thresholds = new Float32Array(this.free + words).fill(NaN, 0, this.free);
     this.records = new Int32Array(this.thresholds.buffer);
     this.nodes = new Int32Array(this.inner + 1);
+    this.leaves = this.deeper || tree.isVector ? null : new Float32Array(this.inner + 1);
     this.place(0, 0);
   }
 
@@ -132,6 +153,9 @@ class TopLevels {
     const { tree, inner } = this;
     if (i >= inner) {
       this.nodes[i - inner] = nid;
+      if (this.leaves !== null) {
+        this.leaves[i - inner] = tree.splitCond[nid]!;
+      }
       return;
     }
     if (tree.isLeaf(nid)) {
@@ -194,18 +218,38 @@ class Descent {
     const { at, wasm } = this;
     const { depth, records, thresholds, categorical, kernel } = this.tops[k]!;
     const { values: x, width, base } = rows;
-    at.fill(0, 0, n);
+    if (depth === 0) {
+      return at.fill(0, 0, n);
+    }
+    if (categorical) {
+      at.fill(0, 0, n);
+    }
     if (wasm !== null) {
       const descend = wasm.calls[kernel];
-      for (let d = 0; d < depth; ++d) descend(0, 4 * n, this.records[k]!, this.x.byteOffset, 4 * width);
+      const first = this.records[k]!;
+      if (!categorical) {
+        const root = (records[0]! & MISSING_LEFT) !== 0 ? wasm.calls.root : wasm.calls.rootRight;
+        root(0, 4 * n, first, this.x.byteOffset, 4 * width);
+      }
+      for (let d = categorical ? 0 : 1; d < depth; ++d) {
+        descend(0, 4 * n, first, this.x.byteOffset, 4 * width);
+      }
       return at;
     }
-    for (let d = 0; d < depth; ++d) {
+    if (!categorical) {
+      const first = records[0]!;
+      const cut = thresholds[1]!;
+      for (let r = 0, b = base + (first >> 2); r < n; ++r, b += width) {
+        const v = x[b]!;
+        at[r] = 2 - (Number(v < cut) | (Number(v !== v) & first));
+      }
+    }
+    for (let d = categorical ? 0 : 1; d < depth; ++d) {
       for (let r = 0, b = base; r < n; ++r, b += width) {
         const i = at[r]!;
         const c = records[RECORD * i]!;
         const v = x[b + (c >> 2)]!;
-        let left = ((v < thresholds[RECORD * i + 1]!) as unknown as number) | (((v !== v) as unknown as number) & c);
+        let left = Number(v < thresholds[RECORD * i + 1]!) | (Number(v !== v) & c);
         if (categorical && (c & CATEGORICAL) !== 0 && v === v) {
           const table = records[RECORD * i + 1]! >> 2;
           const size = records[table]!;
@@ -251,13 +295,22 @@ class LeafFinder {
   }
 
   /** Adds scalar leaves directly when the upper levels cover the whole tree. */
-  addScalar(t: number, rows: RowReader, n: number, out: Float32Array, first: number): boolean {
+  addScalar(t: number, rows: RowReader, n: number, out: Float32Array, first: number, stride: number, weight: number): boolean {
     const top = this.tops[t - this.begin];
-    if (!top || top.deeper) return false;
-    const { nodes, inner, tree } = top;
+    if (!top || top.leaves === null) {
+      return false;
+    }
+    const { leaves, inner } = top;
     const at = this.descent!.run(t - this.begin, rows, n);
-    const value = tree.splitCond;
-    for (let r = 0; r < n; ++r) out[first + r]! += value[nodes[at[r]! - inner]!]!;
+    if (weight === 1) {
+      for (let r = 0, i = first; r < n; ++r, i += stride) {
+        out[i]! += leaves[at[r]! - inner]!;
+      }
+    } else {
+      for (let r = 0, i = first; r < n; ++r, i += stride) {
+        out[i]! += f32(leaves[at[r]! - inner]! * weight);
+      }
+    }
     return true;
   }
 
@@ -308,10 +361,14 @@ export function addTrees(
     rows.load(b, b + n);
     finder.load(rows, n);
     for (let t = begin; t < end; ++t) {
-      if (k === 1 && forest.weights === null && finder.addScalar(t, rows, n, out, b)) continue;
+      const group = forest.groups[t]!;
+      const weight = forest.weights === null ? 1 : forest.weights[t]!;
+      if (finder.addScalar(t, rows, n, out, b * k + group, k, weight)) {
+        continue;
+      }
       const tree = forest.trees[t]!;
       finder.find(t, rows, n, leaf);
-      addLeaves(out, k, tree, forest.groups[t]!, forest.weights === null ? 1 : forest.weights[t]!, leaf, b, n);
+      addLeaves(out, k, tree, group, weight, leaf, b, n);
     }
   }
 }

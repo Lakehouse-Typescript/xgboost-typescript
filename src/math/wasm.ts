@@ -39,6 +39,7 @@ export const i32 = {
   less: [0x49],
   /** Whole part of a single precision number, or the closest integer to numbers out of range. */
   fromF32: [0xfc, 0x00],
+  reinterpretF32: [0xbc],
 };
 /** Moves eight bytes as they are. */
 export const i64 = {

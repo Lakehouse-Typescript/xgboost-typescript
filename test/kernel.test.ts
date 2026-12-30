@@ -199,6 +199,35 @@ test('numeric trees trained without missing values route new NaNs like single ro
   for (const i of [0, 1, 2, 4, 8, 15, 255, 256, 4096]) assert.equal(all[i], booster.predict([rows[i]!], { outputMargin: true })[0]);
 });
 
+test('weighted class margins and leaf ids agree for either sign of NaN and a partial block', () => {
+  const next = numbers(73);
+  const trainRows = Array.from({ length: 600 }, () => [next() < 0.2 ? NaN : next(), next()]);
+  const label = trainRows.map(([a, b]) => (a! >= 0.3 ? 1 + Number(b! >= 0.5) : 0));
+  const data = new DMatrix(trainRows, { label });
+  const params = { booster: 'dart', rateDrop: 0.4, seed: 15, nthread: 1, objective: 'multi:softprob', numClass: 3, maxDepth: 3 } as const;
+  const { booster } = train(params, data, { numBoostRound: 12 });
+  const splits = booster.treeTable().filter((node) => node.feature !== null);
+  assert.ok(splits.some((node) => node.missing === node.yes));
+  assert.ok(splits.some((node) => node.missing === node.no));
+
+  const rows = 4097;
+  const values = Float32Array.from({ length: 2 * rows }, next);
+  const bits = new Uint32Array(values.buffer);
+  for (let i = 0; i < rows; i += 2) {
+    bits[2 * i] = i % 4 === 0 ? 0xffc00001 : 0x7f800001;
+  }
+  const input = { data: values, shape: [rows, 2] as const };
+  const options = { outputMargin: true, iterationRange: [1, 11] as const };
+  const predict = () => [booster.predict(input, options), booster.predictLeaf(input)] as const;
+  const all = predict();
+  assert.deepEqual(all, without(predict));
+  for (const r of [0, 1, 2, 255, 256, rows - 1]) {
+    const row = [values.subarray(2 * r, 2 * r + 2)];
+    assert.deepEqual(all[0].row(r), booster.predict(row, options).row(0));
+    assert.deepEqual(all[1].row(r), booster.predictLeaf(row).row(0));
+  }
+});
+
 test('categories pass the kernel like single rows', () => {
   const next = numbers(8);
   const table = (rows: number, codes: number): (number | null)[][] =>
