@@ -6,7 +6,7 @@ import type { Mt19937 } from '../math/random.ts';
 import { HistEvaluator } from './evaluate.ts';
 import { growExact } from './exact.ts';
 import { GainMath } from './gain.ts';
-import { growTree, type RowPartition } from './hist.ts';
+import { growTree, type HistPool, type RowPartition } from './hist.ts';
 import { hasMonotone, type TreeParams } from './params.ts';
 import type { RegTree } from './regtree.ts';
 import { ColumnSampler, copyGradient, RowSampler, scratchGradient, type Gradient } from './sampler.ts';
@@ -19,6 +19,7 @@ export type UpdaterName = (typeof UPDATERS)[number];
 export interface UpdateContext {
   readonly param: TreeParams;
   readonly rng: Mt19937;
+  readonly pool: HistPool;
   /** The objective has a constant hessian, which lets `approx` reuse its sketch. */
   readonly constHess: boolean;
 }
@@ -103,7 +104,7 @@ function updateHist(
     rows.sample(g, rng);
     const bins = data.histBins(param.maxBin);
     const evaluator = new HistEvaluator(param, data.nCol, g.k, columns, rng, data.featureWeights);
-    const part = growTree({ bins, isCat: data.isCat, param, evaluator, grad: g, rootFromHist: true }, tree);
+    const part = growTree({ bins, pool: ctx.pool, isCat: data.isCat, param, evaluator, grad: g, rootFromHist: true }, tree);
     positions[i] = part.positions(tree);
     if (grad.value === null) {
       tree.finalizeLeaves(param.learningRate);
@@ -161,7 +162,7 @@ function updateApprox(
   for (let i = 0; i < g.n; ++i) hess[i] = g.data[2 * i + 1]!;
   const bins = data.approxBins(param.maxBin, hess, !ctx.constHess);
   trees.forEach((tree, i) => {
-    const part = growTree({ bins, isCat: data.isCat, param, evaluator, grad: g, rootFromHist: false }, tree);
+    const part = growTree({ bins, pool: ctx.pool, isCat: data.isCat, param, evaluator, grad: g, rootFromHist: false }, tree);
     positions[i] = part.positions(tree);
     tree.finalizeLeaves(param.learningRate);
   });

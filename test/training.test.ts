@@ -42,6 +42,27 @@ describe('train', () => {
     assert.deepEqual(leaves([0, 0, 0, 0, 0, 0, 1, 1]), [1, 1, 2, 1, 2]);
   });
 
+  test('reusing histograms matches resetting between trees across layouts and cache limits', () => {
+    const { x, y } = problem(800, 9);
+    const dense = new DMatrix(x, { label: y });
+    const sparse = (f: number) => new DMatrix(x.map((row, r) =>
+      row.map((v, j) => (r % 4 === 0 && j === f ? v : NaN))), { label: y });
+    const a = sparse(0);
+    const b = sparse(2);
+    const run = (reset: boolean) => {
+      const model = new Booster({ nthread: 1, maxDepth: 5, maxBin: 32, colsampleBytree: 0.8, seed: 4 });
+      for (const data of [dense, dense, a, a, b, b, dense, dense]) {
+        if (reset) {
+          model.reset();
+        }
+        model.setParams({ maxCachedHistNode: model.numBoostedRounds % 2 === 0 ? 128 : 2 });
+        model.update(data);
+      }
+      return model.save();
+    };
+    assert.deepEqual(run(false), run(true));
+  });
+
   test('equal gains across empty bins keep the first threshold in each scan direction', () => {
     const x = [[0], [1], [2], [3], [4], [NaN]];
     const data = new DMatrix(x, { label: [0, 0, 0, 0, 0, 0] });

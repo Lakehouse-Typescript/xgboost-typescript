@@ -33,16 +33,30 @@ function buildHistogram(
   const { data } = grad;
   const base = 2 * target * nRow;
   if (sparse !== null) return addRows(sparse, data, base, rows, beg, end, h);
-  const nf = features.length;
-  if (m.kernel?.worthwhile(end - beg, nf)) {
-    // The rows of the partition are those of the kernel, and they start with all rows in their order.
-    m.kernel.build(histPtr, features, grad, target, beg, end, h);
-    return;
-  }
   for (let b = beg; b < end; b += BLOCK) {
     const n = Math.min(BLOCK, end - b);
     gather(data, base, rows, b, n);
     addBlock(grid!, nRow, histPtr, features, rows, b, n, h);
+  }
+}
+
+/** Unused single-thread histograms for the next tree of this booster. */
+export class HistPool {
+  private layout: Uint32Array | null = null;
+  private targets = 0;
+  private readonly free: NodeHist[] = [];
+
+  forTree(layout: Uint32Array, targets: number, limit: number): NodeHist[] {
+    // Even layouts with the same total size may need different ranges cleared for sparse features.
+    if (layout !== this.layout || targets !== this.targets) {
+      this.free.length = 0;
+      this.layout = layout;
+      this.targets = targets;
+    }
+    if (this.free.length > limit) {
+      this.free.length = limit;
+    }
+    return this.free;
   }
 }
 
@@ -53,30 +67,34 @@ class HistCache {
   private readonly limit: number;
   private readonly known = new Set<number>();
   private readonly live = new Map<number, NodeHist>();
-  private readonly pool: NodeHist[] = [];
+  private readonly pool: NodeHist[];
   private readonly team: TreeTeam | null;
   private exceeded = false;
 
-  constructor(histPtr: Uint32Array, targets: number, limit: number, team: TreeTeam | null) {
+  constructor(histPtr: Uint32Array, targets: number, limit: number, team: TreeTeam | null, pool: HistPool) {
     this.histPtr = histPtr;
     this.targets = targets;
     this.limit = limit;
     this.team = team;
+    // A team already reuses shared slabs. Its slot assignments last only one tree.
+    this.pool = team === null ? pool.forTree(histPtr, targets, limit) : [];
   }
 
   get(nid: number): NodeHist {
     return this.live.get(nid)!;
   }
 
-  /** An empty histogram, or one with any content for a team to fill. */
-  allocate(nid: number): NodeHist {
+  /** The team and the dense kernel overwrite the histogram. Only the JS loops need it empty. */
+  allocate(nid: number, overwrite: boolean): NodeHist {
     let h = this.pool.pop();
     if (this.team !== null) h ??= this.team.allocate();
     else if (h === undefined) {
       const size = 2 * this.histPtr[this.histPtr.length - 1]!;
       h = { sums: Array.from({ length: this.targets }, () => new Float64Array(size)), used: null };
-    } else {
-      for (const a of h.sums) clearFeatures(a, h.used, this.histPtr);
+    } else if (!overwrite) {
+      for (const a of h.sums) {
+        clearFeatures(a, h.used, this.histPtr);
+      }
       h.used = null;
     }
     this.known.add(nid);
@@ -118,6 +136,7 @@ class HistCache {
 
 export interface GrowInput {
   readonly bins: BinnedMatrix;
+  readonly pool: HistPool;
   readonly isCat: Uint8Array | null;
   readonly param: TreeParams;
   readonly evaluator: HistEvaluator;
@@ -221,16 +240,18 @@ export type Siblings = Map<number, number>;
 function sumFirstFeature(bins: BinnedMatrix, grad: Gradient, features: Uint32Array, root: readonly Float64Array[]): Float64Array {
   const { n, k } = grad;
   const sum = new Float64Array(2 * k);
-  let h = root;
-  if (!features.includes(0)) {
-    h = root.map((a) => new Float64Array(a.length));
-    const first = new Uint32Array(1);
-    for (let t = 0; t < k; ++t) buildHistogram(bins, first, grad, t, null, 0, n, h[t]!);
-  }
+  // If column sampling left the first feature out, only its bins need temporary storage.
+  const size = 2 * bins.cuts.ptrs[1]!;
+  const first = features.includes(0) ? null : new Uint32Array(1);
+  const scratch = first === null ? null : new Float64Array(size);
   for (let t = 0; t < k; ++t) {
-    for (let b = 0; b < bins.cuts.ptrs[1]!; ++b) {
-      sum[2 * t]! += h[t]![2 * b]!;
-      sum[2 * t + 1]! += h[t]![2 * b + 1]!;
+    const h = scratch ?? root[t]!;
+    if (first !== null) {
+      buildHistogram(bins, first, grad, t, null, 0, n, h.fill(0));
+    }
+    for (let b = 0; b < size; b += 2) {
+      sum[2 * t]! += h[b]!;
+      sum[2 * t + 1]! += h[b + 1]!;
     }
   }
   return sum;
@@ -261,15 +282,26 @@ export function growTree(input: GrowInput, tree: RegTree): RowPartition {
   const scratch = new Uint32Array(team === null ? n : 0);
   bins.kernel?.load(grad);
   const { cuts, histPtr } = bins;
-  const cache = new HistCache(histPtr, k, param.maxCachedHistNode, team);
+  const cache = new HistCache(histPtr, k, param.maxCachedHistNode, team, input.pool);
   const driver = new Driver(param, k, tree.numTargets);
 
   const build = (nodes: readonly number[]): void => {
-    const requests = nodes.map((nid): HistRequest => ({ hist: cache.allocate(nid), begin: part.begin[nid]!, end: part.end[nid]! }));
-    if (team !== null) return team.build(requests);
+    if (team !== null) {
+      return team.build(nodes.map((nid): HistRequest => ({ hist: cache.allocate(nid, true), begin: part.begin[nid]!, end: part.end[nid]! })));
+    }
     const rows = nodes[0] === 0 ? null : part.rows;
-    for (const { hist, begin, end } of requests) {
-      for (let t = 0; t < k; ++t) buildHistogram(bins, features, grad, t, rows, begin, end, hist.sums[t]!);
+    for (const nid of nodes) {
+      const begin = part.begin[nid]!;
+      const end = part.end[nid]!;
+      const kernel = bins.kernel?.worthwhile(end - begin, features.length) ? bins.kernel : null;
+      const hist = cache.allocate(nid, kernel !== null);
+      for (let t = 0; t < k; ++t) {
+        if (kernel !== null) {
+          kernel.build(histPtr, features, grad, t, begin, end, hist.sums[t]!);
+        } else {
+          buildHistogram(bins, features, grad, t, rows, begin, end, hist.sums[t]!);
+        }
+      }
       hist.used = usedFeatures(bins, rows, begin, end);
     }
   };
@@ -319,7 +351,12 @@ export function growTree(input: GrowInput, tree: RegTree): RowPartition {
       if (team === null) takeOff(hist, cache.get(small));
     }
     evaluate(best, siblings);
-    for (const e of best) if (!driver.push(e)) cache.release(e.nid);
+    for (const e of best) {
+      // Queued splits own their sums. Only their children can need the full histogram again.
+      if (!driver.push(e) || !driver.childrenMaySplit(e)) {
+        cache.release(e.nid);
+      }
+    }
   };
 
   const rejected: ExpandEntry[] = [];

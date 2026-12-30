@@ -9,6 +9,7 @@ import { drawDiscrete, type Mt19937 } from '../math/random.ts';
 import { toShared } from '../threads/memory.ts';
 import { reliably, threads } from '../threads/pool.ts';
 import { dumpDot, dumpJson, dumpText, type FeatureMap, type GraphvizStyle } from '../tree/dump.ts';
+import { HistPool } from '../tree/hist.ts';
 import { loadTree, saveTree } from '../tree/io.ts';
 import { hasMonotone, type TreeParams } from '../tree/params.ts';
 import { RegTree } from '../tree/regtree.ts';
@@ -135,6 +136,7 @@ export class GBTree implements GradientBooster {
   private keptWeights: number[] = [];
   categories: Categories = Categories.none;
   private cache = new WeakMap<Dataset, PredictionCache>();
+  private pool = new HistPool();
   private explainer = new Explainer();
   private layouts = new Layouts();
   private readonly recoded = new WeakMap<Categories, readonly (Float32Array | null)[] | 'same'>();
@@ -191,6 +193,7 @@ export class GBTree implements GradientBooster {
   /** Drops everything derived from the trees and the intercept. */
   forget(): void {
     this.cache = new WeakMap();
+    this.pool = new HistPool();
     this.explainer = new Explainer();
     this.layouts = new Layouts();
   }
@@ -319,7 +322,7 @@ export class GBTree implements GradientBooster {
         ? { split: projectGradient(gradient, components, ctx.rng), value: gradient }
         : { split: gradient, value: null };
     for (const name of this.updaters) {
-      runUpdater(name, { param, rng: ctx.rng, constHess: ctx.constHess }, pair, data, trees, positions);
+      runUpdater(name, { param, rng: ctx.rng, constHess: ctx.constHess, pool: this.pool }, pair, data, trees, positions);
     }
     return trees;
   }
