@@ -183,8 +183,13 @@ function parseNumeric(input: RowsInput | DenseInput | SparseInput, o: ParseOptio
   if (o.names !== null && o.names.length !== matrix.nCol) {
     throw invalidData(`The data has ${matrix.nCol} columns, \`featureNames\` lists ${o.names.length}.`);
   }
-  const types = typesOf(o.types, null, matrix.nCol) as FeatureType[] | null;
-  return { matrix, names: o.names?.slice() ?? null, types, categories: Categories.none };
+  const types = typesOf(o.types, o.names, matrix.nCol);
+  if (types !== null && !Array.isArray(o.types)) {
+    checkTypeNames(o.types, o.names!);
+    // Positional values are stored as floats, including columns omitted from the map.
+    for (let i = 0; i < types.length; ++i) types[i] ??= 'float';
+  }
+  return { matrix, names: o.names?.slice() ?? null, types: types as FeatureType[] | null, categories: Categories.none };
 }
 
 function unknownInput(): never {

@@ -26,7 +26,8 @@ export interface DMatrixOptions extends MetaInfo {
   featureNames?: readonly string[] | null | undefined;
   /**
    * Types of the columns, by position or by name: `float` or `q` for numbers, `int`, `i` for yes/no
-   * and `c` for categories. String columns are always categories.
+   * and `c` for categories. String columns are always categories. For numeric rows and dense or
+   * sparse arrays, supply `featureNames` to use a type map. Unlisted columns default to `float`.
    */
   featureTypes?: readonly FeatureType[] | Readonly<Record<string, FeatureType>> | null | undefined;
   /** What categories mean that a model has not seen in training: an `error` (default) or a `missing` value. */

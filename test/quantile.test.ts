@@ -68,6 +68,21 @@ function* split(t: Table, size: number, sparse = false): Generator<DataBatch> {
 
 const params: Params = { maxDepth: 5, learningRate: 0.4, subsample: 0.8, seed: 3 };
 
+test('quantile batches resolve a partial type map against explicit numeric column names', async () => {
+  const data = table(63);
+  const featureNames = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const options = { featureNames, featureTypes: { c: 'c', f: 'c' } } as const;
+  const expected = new QuantileDMatrix(whole(data), { ...options, label: data.label, weight: data.weight });
+  assert.deepEqual(expected.featureTypes, ['float', 'float', 'c', 'float', 'float', 'c']);
+  for (const sparse of [false, true]) {
+    const batches = () => split(data, 13, sparse);
+    const actual = await QuantileDMatrix.fromBatches(batches, options);
+    const valid = await QuantileDMatrix.fromBatches(batches, { ...options, ref: actual });
+    assert.deepEqual(actual.featureTypes, expected.featureTypes);
+    assert.deepEqual(outcome(actual, valid), outcome(expected, expected));
+  }
+});
+
 /** Everything that training on this data and looking at the other says. */
 function outcome(dtrain: DMatrix, dvalid: DMatrix, more: Params = {}): string[] {
   const { booster, history } = train({ ...params, ...more }, dtrain, { numBoostRound: 8, evals: { train: dtrain, valid: dvalid } });

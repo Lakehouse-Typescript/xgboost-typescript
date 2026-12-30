@@ -96,6 +96,26 @@ describe('input formats', () => {
     }
   });
 
+  test('type maps follow the names given to positional rows, dense arrays and sparse matrices', () => {
+    const featureNames = ['rides', 'dock', 'fare'];
+    const featureTypes = { fare: 'q', dock: 'c' } as const;
+    const label = [1, 2, 3, 4];
+    const positional = new DMatrix(rows, { label, featureNames, featureTypes: ['float', 'c', 'q'] });
+    const fit = (d: DMatrix) => train({ minChildWeight: 0 }, d, { numBoostRound: 3 }).booster;
+    const reference = fit(positional);
+    for (const input of Object.values(forms)) {
+      const data = new DMatrix(input, { label, featureNames, featureTypes });
+      assert.deepEqual(data.featureNames, featureNames);
+      assert.deepEqual(data.featureTypes, positional.featureTypes);
+      const restored = Booster.load(fit(data).save());
+      assert.deepEqual(restored.featureTypes, positional.featureTypes);
+      assert.deepEqual(restored.predict([{ fare: 6, rides: 4, dock: null }]), reference.predict([[4, null, 6]]));
+    }
+    assert.throws(() => new DMatrix(rows, { featureTypes }), /need named columns/);
+    assert.throws(() => new DMatrix(rows, { featureNames, featureTypes: { cost: 'q' } }), /unknown column "cost"/);
+    assert.throws(() => new DMatrix([[-1]], { featureNames: ['a'], featureTypes: { a: 'c' } }), /Categories are integers/);
+  });
+
   test('named columns, records and Arrow tables agree', () => {
     const columns = { size: [1, 2.5, null, 4], city: ['Hue', 'Hanoi', null, 'Hue'], open: [true, false, true, undefined] };
     const names = ['size', 'city', 'open'] as const;

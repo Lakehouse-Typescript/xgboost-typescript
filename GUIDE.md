@@ -121,6 +121,21 @@ columns and include extra ones. Keep every feature key and use `null` for a miss
 `f0`, `f1` and so on as default feature names. Set
 `booster.featureNames` once to give them names of your own.
 
+For a numeric matrix from a preprocessing pipeline, pass its column order in `featureNames`.
+This also works with dense arrays, sparse matrices and quantile batches. A type map uses
+those names and treats the remaining columns as floats. A categorical column here contains
+the same nonnegative integer codes for training and prediction.
+
+```ts
+import { DMatrix } from 'xgboost-typescript';
+
+const matrix = new DMatrix([[1.25, 0], [-0.5, 1]], {
+  featureNames: ['distance', 'stationCode'],
+  featureTypes: { stationCode: 'c' },
+});
+console.log(matrix.featureTypes); // ['float', 'c']
+```
+
 For training, `featureNames` picks the columns to learn from, and `unknownCategories` decides what a category
 means that shows up later:
 
