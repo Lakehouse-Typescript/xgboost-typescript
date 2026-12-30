@@ -186,8 +186,8 @@ class BinFinder {
   constructor(bounds: Float32Array) {
     const n = bounds.length;
     this.bounds = bounds;
-    this.low = n === 0 ? 0 : bounds[0]!;
-    const range = n === 0 ? 0 : bounds[n - 1]! - this.low;
+    this.low = bounds[0]!;
+    const range = bounds[n - 1]! - this.low;
     this.scale = range > 0 ? SLOTS / range : 0;
     for (const v of bounds) ++this.from[this.slot(v) + 1]!;
     for (let i = 0; i < SLOTS; ++i) this.from[i + 1]! += this.from[i]!;
@@ -276,8 +276,8 @@ class DenseBinner implements Binner {
   private readonly isCat: Uint8Array | null;
   private readonly grid: BinArray;
   private readonly stride: number;
-  /** By column, or null when there are few rows. */
-  private readonly finders: readonly BinFinder[] | null;
+  /** Only numerical columns with more than one boundary need lookup tables. */
+  private readonly finders: readonly (BinFinder | null)[] | null;
 
   constructor({ data, cuts, isCat, bins, stride }: Binning<DenseMatrix>) {
     const { ptrs, values } = cuts;
@@ -288,7 +288,11 @@ class DenseBinner implements Binner {
     this.stride = stride!;
     this.finders = data.nRow < FEW_ROWS
       ? null
-      : Array.from({ length: data.nCol }, (_, f) => new BinFinder(values.subarray(ptrs[f]!, ptrs[f + 1]! - 1)));
+      : Array.from({ length: data.nCol }, (_, f) => {
+          const first = ptrs[f]!;
+          const last = ptrs[f + 1]! - 1;
+          return isCat?.[f] || last - first < 2 ? null : new BinFinder(values.subarray(first, last));
+        });
   }
 
   assign(begin: number, end: number): void {
@@ -303,6 +307,19 @@ class DenseBinner implements Binner {
       for (let f = 0; f < nCol; ++f) {
         const out = f * stride + b;
         const bins = ptrs[f + 1]! - ptrs[f]!;
+        if (bins <= 2 && !isCat?.[f]) {
+          if (bins === 1 && isDense) {
+            grid.fill(0, out, out + n);
+            continue;
+          }
+          // A single bin has no boundary. NaN makes the comparison false for every value.
+          const cut = bins === 2 ? bounds[ptrs[f]!]! : NaN;
+          for (let i = 0, at = b * nCol + f; i < n; ++i, at += nCol) {
+            const v = values[at]!;
+            grid[out + i] = v === v ? Number(v >= cut) : bins;
+          }
+          continue;
+        }
         if (!isDense) grid.fill(bins, out, out + n);
         if (isCat !== null && isCat[f]) binCategorical(values, b * nCol + f, nCol, n, bins, grid, out);
         else if (finders !== null) finders[f]!.assign(values, b * nCol + f, nCol, n, grid, out);

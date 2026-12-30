@@ -74,8 +74,47 @@ export class Summary {
     this.size = size;
   }
 
+  /** With unit weights, one or two distinct values only need their counts as ranks. */
+  private setBinary(values: Float32Array, n: number): boolean {
+    const a = values[0]!;
+    let i = 1;
+    while (i < n && values[i] === a) {
+      ++i;
+    }
+    if (i === n) {
+      this.reserve(1);
+      this.set(0, 0, n, n, a);
+      this.size = 1;
+      return true;
+    }
+    const b = values[i]!;
+    let count = i;
+    while (++i < n) {
+      const v = values[i]!;
+      // Test both values together to avoid a branch on each binary feature.
+      const first = Number(v === a);
+      if ((first | Number(v === b)) === 0) {
+        return false;
+      }
+      count += first;
+    }
+    this.reserve(2);
+    const split = a < b ? count : n - count;
+    this.set(0, 0, split, split, Math.min(a, b));
+    this.set(1, split, n, n - split, Math.max(a, b));
+    this.size = 2;
+    return true;
+  }
+
   /** Fast path of {@link setFromSorted} for values that all have weight one. */
-  setFromSortedUnit(value: Float32Array, n: number): void {
+  setFromUnit(values: Float32Array, n: number): void {
+    if (n > 0 && this.setBinary(values, n)) {
+      return;
+    }
+    if (sorted.length < n) {
+      sorted = new Float32Array(values.length);
+    }
+    const value = sortFloats(values, sorted, n);
     this.reserve(n);
     let size = 0;
     for (let i = 0; i < n; ) {
@@ -379,7 +418,7 @@ let sorted = new Float32Array(0);
 /** Streaming sketch of one feature. */
 export class QuantileSketch {
   private readonly limit: number;
-  private readonly qv: Float32Array;
+  private qv: Float32Array;
   private readonly qw: Float32Array;
   private readonly unit: boolean;
   private qn = 0;
@@ -431,19 +470,19 @@ export class QuantileSketch {
   push(v: number, w: number): void {
     if (w === 0) return;
     ++this.count;
-    const { qv } = this;
-    let q = this.qn;
     if (this.unit) {
-      if (this.runs !== 0 && this.lastPushed === v) {
-        this.appendUnit(v);
-        return;
+      if (this.runs === 0 || this.lastPushed !== v) {
+        if (this.runs === this.limit * 2) {
+          this.flush();
+        }
+        ++this.runs;
+        this.lastPushed = v;
       }
-      if (this.runs === this.limit * 2) this.flush();
-      ++this.runs;
-      this.lastPushed = v;
-      this.appendUnit(v);
+      this.unitQueue(1)[this.qn++] = v;
       return;
     }
+    const { qv } = this;
+    let q = this.qn;
     if (q !== 0 && qv[q - 1]! === v) {
       this.qw[q - 1] = this.qw[q - 1]! + w;
       return;
@@ -457,31 +496,23 @@ export class QuantileSketch {
     this.qn = q + 1;
   }
 
-  // Unit weight queue: all values are kept so that native sort can order them, `runs` counts the
-  // slots the reference queue would use.
+  // Unit weights keep all values in the queue. Only the number of runs triggers a flush.
   private runs = 0;
   private lastPushed = 0;
-  private uv = new Float32Array(0);
-  private un = 0;
 
-  private appendUnit(v: number): void {
-    if (this.un === this.uv.length) {
-      const g = new Float32Array(Math.max(64, this.uv.length * 2, Math.min(this.qv.length, 1 << 16)));
-      g.set(this.uv);
-      this.uv = g;
+  private unitQueue(n: number): Float32Array {
+    if (this.qn + n > this.qv.length) {
+      const g = new Float32Array(Math.max(this.qn + n, this.qv.length * 2));
+      g.set(this.qv);
+      this.qv = g;
     }
-    this.uv[this.un++] = v;
+    return this.qv;
   }
 
   private pushUnit(value: Float32Array, at: number, stride: number, n: number): void {
     const max = this.limit * 2;
-    let uv = this.uv;
-    if (this.un + n > uv.length) {
-      const g = new Float32Array(Math.max(this.un + n, uv.length * 2));
-      g.set(uv);
-      this.uv = uv = g;
-    }
-    let un = this.un;
+    const queue = this.unitQueue(n);
+    let size = this.qn;
     let runs = this.runs;
     let last = this.lastPushed;
     let count = 0;
@@ -489,19 +520,17 @@ export class QuantileSketch {
       const v = value[at]!;
       if (v !== v) continue;
       ++count;
-      if (runs === 0 || last !== v) {
-        if (runs === max) {
-          this.un = un;
-          this.flush();
-          un = 0;
-          runs = 0;
-        }
-        ++runs;
-        last = v;
+      if (runs === max && last !== v) {
+        this.qn = size;
+        this.flush();
+        size = 0;
+        runs = 0;
       }
-      uv[un++] = v;
+      runs += Number(runs === 0 || last !== v);
+      last = v;
+      queue[size++] = v;
     }
-    this.un = un;
+    this.qn = size;
     this.runs = runs;
     this.lastPushed = last;
     this.count += count;
@@ -510,9 +539,7 @@ export class QuantileSketch {
   private flush(): void {
     const tmp = this.tmp;
     if (this.unit) {
-      if (sorted.length < this.un) sorted = new Float32Array(this.uv.length);
-      tmp.setFromSortedUnit(sortFloats(this.uv, sorted, this.un), this.un);
-      this.un = 0;
+      tmp.setFromUnit(this.qv, this.qn);
       this.runs = 0;
     } else {
       const n = this.qn;
@@ -520,8 +547,8 @@ export class QuantileSketch {
       for (let i = 0; i < n; ++i) order[i] = i;
       introsortIndex(order, this.qv);
       tmp.setFromSorted(this.qv, this.qw, order, n);
-      this.qn = 0;
     }
+    this.qn = 0;
     this.pushSummary();
   }
 

@@ -18,7 +18,7 @@ import {
   type Params,
 } from '../src/index.ts';
 import { limits } from '../src/threads/pool.ts';
-import { cutAbove } from '../src/tree/quantile.ts';
+import { cutAbove, QuantileSketch } from '../src/tree/quantile.ts';
 import { failure, numbers } from './support/data.ts';
 
 interface Table {
@@ -104,6 +104,33 @@ async function warnings(work: () => unknown): Promise<string[]> {
 }
 
 describe('bins in place of values', () => {
+  test('unit weights preserve ranks across constant, binary and mixed queues', () => {
+    const n = 8193;
+    const maxBin = 8;
+    const ranks = (sketch: QuantileSketch) => {
+      const { size, rmin, rmax, wmin, value } = sketch.finish(maxBin);
+      return [rmin, rmax, wmin, value].map((v) => v.subarray(0, size));
+    };
+    // The first queues have only two values. Later ones need sorting and pruning.
+    const binary = (i: number) => i % 7 === 0 ? -5 : 3;
+    for (const fn of [() => 4, binary, (i: number) => -binary(i), (i: number) => i < 4096 ? binary(i) : i % 151]) {
+      const values = Float32Array.from({ length: n }, (_, i) => fn(i));
+      const weighted = new QuantileSketch(n, maxBin, false);
+      const sparse = new QuantileSketch(n, maxBin, true);
+      const dense = new QuantileSketch(n, maxBin, true);
+      for (const v of values) {
+        weighted.push(v, 1);
+        sparse.push(v, 1);
+      }
+      for (let at = 0; at < n; at += 501) {
+        dense.pushStrided(values, at, 1, Math.min(501, n - at), null, at);
+      }
+      const expected = ranks(weighted);
+      assert.deepEqual(ranks(sparse), expected);
+      assert.deepEqual(ranks(dense), expected);
+    }
+  });
+
   test('dense bin lookup handles empty slots, clustered cuts and values outside the range', () => {
     const samples = [-1000, -5, -1, 0, 0.001, 0.002, 0.003, 0.004, 1, 5, 1000, NaN];
     const nRow = 300;
