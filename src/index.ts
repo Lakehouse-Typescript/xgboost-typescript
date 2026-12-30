@@ -65,6 +65,7 @@ export type {
   RowsInput,
   SparseInput,
 } from './api/input.ts';
+export { exportMlflowModel, loadMlflowXGBoost } from './api/mlflow.ts';
 export type { MonotoneDirection, Params } from './api/params.ts';
 export { fromPythonParams, type SnakeCaseEstimatorParams, type SnakeCaseParams } from './api/python.ts';
 export { Prediction, type NestedNumbers } from './api/prediction.ts';
