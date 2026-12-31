@@ -35,5 +35,8 @@ reference/soak.sh "$PWD/venv/bin/python" api.py 1 20 150 runs
 | `speed/` | The benchmarks of the main README: `reference.py` and `library.ts`, `tasks.py` and `tasks.ts` |
 
 `soak.sh` takes the interpreter, the generator, the first and last seed, the cases per seed and a folder.
-`THREADS=3 reference/soak.sh …` compares every case once more on that many threads. The benchmarks take the number
+`THREADS=3 reference/soak.sh …` compares every case once more on that many threads. The training benchmarks take the number
 of threads as their last argument.
+
+Run `node reference/speed/ranking.ts` to time repeated ranking evaluations on generated queries with tied scores.
+It prints the median of nine runs after warmup and the score for each metric.

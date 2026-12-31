@@ -15,6 +15,7 @@ export interface Metric {
   configure(args: Args): Set<string>;
   /** `preds` holds transformed predictions, row-major. */
   evaluate(preds: Float32Array, data: Dataset, sum?: Sum): number;
+  reset?(): void;
   saveConfig(): JsonObject;
   loadConfig(json: Json): void;
 }

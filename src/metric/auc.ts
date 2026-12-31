@@ -79,30 +79,126 @@ function prArea(preds: Float32Array, labels: Float32Array, weights: Weights): Ar
   return { fp: 1, tp: 1, auc };
 }
 
-/** Fraction of correctly ordered pairs in one query group. */
-function groupRoc(preds: Float32Array, labels: Float32Array, w: number): number {
-  const order = argsortStable(labels, true);
-  const w2 = f32(w * w);
+/** Pair-by-pair summation for short groups and weights that can round during addition. */
+function pairArea(scores: Float32Array, n: number, w2: number): number {
   let auc = 0;
   let total = 0;
-  for (let i = 0; i < order.length; ++i) {
-    for (let j = i + 1; j < order.length; ++j) {
-      const d = f32(preds[order[i]!]! - preds[order[j]!]!);
-      auc += f32((d > 0 ? 1 : d === 0 ? 0.5 : 0) * w2);
+  const half = f32(0.5 * w2);
+  for (let i = 0; i < n; ++i) {
+    for (let j = i + 1; j < n; ++j) {
+      const d = scores[i]! - scores[j]!;
+      if (d > 0) {
+        auc += w2;
+      } else if (d === 0) {
+        auc += half;
+      }
       total += w2;
     }
   }
-  return total !== 0 ? auc / total : auc;
+  return auc / total;
+}
+
+/** Can a double hold the sum of all the float weights, including half credit for ties? */
+function exactPairSums(pairs: number, w2: number): boolean {
+  // Up to 24 bits for the weight, 28 for the count and one for half credit.
+  if (pairs <= 2 ** 28) {
+    return true;
+  }
+  // Remove powers of two to get the significant bits of the positive, finite weight.
+  while (w2 % 2 === 0) {
+    w2 /= 2;
+  }
+  while (!Number.isInteger(w2)) {
+    w2 *= 2;
+  }
+  return Number.isSafeInteger(2 * pairs * w2);
+}
+
+/** In descending label order, a win is an inversion of the predictions. */
+function groupRoc(scores: Float32Array, scratch: Float32Array, n: number, w: number): number {
+  const w2 = f32(w * w);
+  if (w2 === 0 || !Number.isFinite(w2)) {
+    return w2 === 0 ? 0 : NaN;
+  }
+  const pairs = n * (n - 1) / 2;
+  if (n < 24 || !exactPairSums(pairs, w2)) {
+    return pairArea(scores, n, w2);
+  }
+  // A NaN participates in the denominator but never wins or ties.
+  let count = 0;
+  for (let i = 0; i < n; ++i) {
+    if (!Number.isNaN(scores[i])) {
+      scores[count++] = scores[i]!;
+    }
+  }
+  let wins = 0;
+  for (let width = 1; width < count; width *= 2) {
+    for (let start = 0; start < count; start += 2 * width) {
+      const mid = Math.min(start + width, count);
+      const end = Math.min(mid + width, count);
+      let left = start;
+      let right = mid;
+      for (let i = start; i < end; ++i) {
+        if (right < end && (left === mid || scores[right]! < scores[left]!)) {
+          // All remaining scores on the left beat this one.
+          wins += mid - left;
+          scratch[i] = scores[right++]!;
+        } else {
+          scratch[i] = scores[left++]!;
+        }
+      }
+    }
+    [scores, scratch] = [scratch, scores];
+  }
+  let ties = 0;
+  let first = 0;
+  for (let i = 1; i < count; ++i) {
+    // Equal infinities subtract to NaN in the pairwise comparison.
+    if (scores[i] === scores[i - 1] && Number.isFinite(scores[i])) {
+      ties += i - first;
+    } else {
+      first = i;
+    }
+  }
+  return (wins * w2 + ties * f32(0.5 * w2)) / (pairs * w2);
+}
+
+interface LabelOrder {
+  readonly rows: Uint32Array;
+  readonly longest: number;
+}
+
+function orderLabels(labels: Float32Array, ptr: Uint32Array): LabelOrder {
+  const rows = new Uint32Array(labels.length);
+  let longest = 0;
+  for (let g = 0; g + 1 < ptr.length; ++g) {
+    const begin = ptr[g]!;
+    const end = ptr[g + 1]!;
+    if (end - begin < 3) {
+      continue;
+    }
+    const order = argsortStable(labels.subarray(begin, end), true);
+    for (let i = 0; i < order.length; ++i) {
+      rows[begin + i] = begin + order[i]!;
+    }
+    longest = Math.max(longest, end - begin);
+  }
+  return { rows, longest };
 }
 
 export class AreaUnderCurve extends BaseMetric {
   readonly name: 'auc' | 'aucpr';
   private readonly binary: typeof rocArea;
+  private orders = new WeakMap<Dataset, LabelOrder>();
 
   constructor(name: 'auc' | 'aucpr') {
     super();
     this.name = name;
     this.binary = name === 'auc' ? rocArea : prArea;
+  }
+
+  reset(): void {
+    this.orders = new WeakMap();
   }
 
   evaluate(preds: Float32Array, data: Dataset): number {
@@ -114,7 +210,7 @@ export class AreaUnderCurve extends BaseMetric {
     if (preds.length < nLabels || preds.length % nLabels !== 0) {
       throw invalidData(`\`${this.name}\` received ${preds.length} predictions for ${nLabels} labels.`);
     }
-    if (ranking) return this.ranking(preds, labels, data.groupPtr!, weights);
+    if (ranking) return this.ranking(preds, labels, data);
     if (labels.cols > 1) {
       if (preds.length !== nLabels) throw invalidData(`\`${this.name}\` supports either multi-label or multi-class data.`);
       return this.perOutput(preds, labels, labels.cols, weights, false);
@@ -147,7 +243,9 @@ export class AreaUnderCurve extends BaseMetric {
     return totalWeight === 0 ? NaN : total / totalWeight;
   }
 
-  private ranking(preds: Float32Array, labels: Targets, ptr: Uint32Array, weights: Float32Array | null): number {
+  private ranking(preds: Float32Array, labels: Targets, data: Dataset): number {
+    const ptr = data.groupPtr!;
+    const weights = data.weights;
     const groups = ptr.length - 1;
     if (labels.cols > 1) throw invalidData(`\`${this.name}\` supports a single label column for ranking.`);
     if (preds.length !== labels.values.length) throw invalidData(`\`${this.name}\` needs one prediction per label for ranking.`);
@@ -157,14 +255,31 @@ export class AreaUnderCurve extends BaseMetric {
     if (!roc && labels.values.some((y) => y < 0 || y > 1)) {
       throw invalidData('`aucpr` works with binary relevance labels for ranking.');
     }
+    // DMatrix.set creates a new Dataset when labels or query boundaries change.
+    let order = this.orders.get(data);
+    if (roc && order === undefined) {
+      order = orderLabels(labels.values, ptr);
+      this.orders.set(data, order);
+    }
+    const scores = new Float32Array(order?.longest ?? 0);
+    const scratch = new Float32Array(scores.length);
     let total = 0;
     let valid = 0;
     for (let g = 0; g < groups; ++g) {
-      const p = preds.subarray(ptr[g]!, ptr[g + 1]!);
-      const y = labels.values.subarray(ptr[g]!, ptr[g + 1]!);
+      const begin = ptr[g]!;
+      const end = ptr[g + 1]!;
+      const n = end - begin;
       const w = weights === null ? 1 : weights[g]!;
-      if (y.length === 0 || (roc && y.length < 3)) continue;
-      const auc = roc ? groupRoc(p, y, w) : prArea(p, y, new Float32Array(y.length).fill(w)).auc;
+      if (n === 0 || (roc && n < 3)) continue;
+      let auc: number;
+      if (order !== undefined) {
+        for (let i = 0; i < n; ++i) {
+          scores[i] = preds[order.rows[begin + i]!]!;
+        }
+        auc = groupRoc(scores, scratch, n, w);
+      } else {
+        auc = prArea(preds.subarray(begin, end), labels.values.subarray(begin, end), new Float32Array(n).fill(w)).auc;
+      }
       if (Number.isNaN(auc)) continue;
       total += auc;
       ++valid;

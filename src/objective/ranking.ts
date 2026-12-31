@@ -49,12 +49,18 @@ export function checkGroupWeights(data: Dataset, groups: number): void {
   }
 }
 
-/** Relevance gain `2^label - 1`. */
+/** Exponential gain only accepts relevance levels 0 through 31. */
+const GAINS = Float64Array.from({ length: 32 }, (_, i) => 2 ** i - 1);
 export function gain(label: number): number {
-  return 2 ** Math.trunc(label) - 1;
+  return GAINS[Math.trunc(label)]!;
 }
-export function discount(position: number): number {
-  return 1 / log2(position + 2);
+
+export function positionDiscounts(length: number): Float64Array {
+  const discounts = new Float64Array(length);
+  for (let i = 0; i < length; ++i) {
+    discounts[i] = 1 / log2(i + 2);
+  }
+  return discounts;
 }
 
 export function checkRelevance(labels: Float32Array, expGain: boolean): void {
@@ -77,15 +83,33 @@ export function checkBinaryRelevance(labels: Float32Array, metric: string): void
 }
 
 /** Inverse of the ideal DCG of every group, 0 for groups without relevant rows. */
-export function inverseIdealDcg(labels: Float32Array, ptr: Uint32Array, topk: number, expGain: boolean): Float64Array {
+export function inverseIdealDcg(labels: Float32Array, ptr: Uint32Array, topk: number, expGain: boolean, discounts: Float64Array): Float64Array {
   const out = new Float64Array(ptr.length - 1);
+  const counts = new Uint32Array(GAINS.length);
   for (let g = 0; g < out.length; ++g) {
-    const y = labels.slice(ptr[g]!, ptr[g + 1]!);
-    const order = argsortStable(y, true);
+    const begin = ptr[g]!;
+    const end = ptr[g + 1]!;
+    const n = Math.min(end - begin, topk);
     let dcg = 0;
-    for (let i = 0; i < Math.min(y.length, topk); ++i) {
-      const v = y[order[i]!]!;
-      dcg += discount(i) * (expGain ? gain(v) : v);
+    if (expGain) {
+      // Emit the same descending gains, in the same addition order, without sorting rows.
+      counts.fill(0);
+      for (let row = begin; row < end; ++row) {
+        ++counts[Math.trunc(labels[row]!)]!;
+      }
+      let i = 0;
+      for (let level = counts.length - 1; level > 0 && i < n; --level) {
+        const stop = Math.min(n, i + counts[level]!);
+        while (i < stop) {
+          dcg += discounts[i++]! * GAINS[level]!;
+        }
+      }
+    } else {
+      const y = labels.subarray(begin, end);
+      const order = argsortStable(y, true);
+      for (let i = 0; i < n; ++i) {
+        dcg += discounts[i]! * y[order[i]!]!;
+      }
     }
     out[g] = dcg === 0 ? 0 : 1 / dcg;
   }
@@ -227,13 +251,12 @@ export class LambdaRank extends BaseObjective implements PartObjective<RankInput
       pairs += size * (p.lambdarank_pair_method === 'topk' ? Math.min(size, pairsPerSample(p)) : pairsPerSample(p));
       total += data.weights === null ? 1 : data.weights[g]!;
     }
-    const discounts = new Float64Array(maxGroup);
+    const discounts = positionDiscounts(this.name === 'rank:ndcg' ? maxGroup : 0);
     let invIdcg: Float64Array | null = null;
     let gains: Float32Array | Float64Array = labels;
     if (this.name === 'rank:ndcg') {
       checkRelevance(labels, p.ndcg_exp_gain);
-      for (let i = 0; i < maxGroup; ++i) discounts[i] = discount(i);
-      invIdcg = inverseIdealDcg(labels, ptr, truncation(p), p.ndcg_exp_gain);
+      invIdcg = inverseIdealDcg(labels, ptr, truncation(p), p.ndcg_exp_gain, discounts);
       if (p.ndcg_exp_gain) gains = Float64Array.from(labels, gain);
     } else if (this.name === 'rank:map') {
       checkBinaryRelevance(labels, this.name);

@@ -438,6 +438,9 @@ export class Learner {
     this.booster.clearCache();
     this.gradients = new Float32Array(0);
     this.objective.reset?.();
+    for (const metric of this.metrics) {
+      metric.reset?.();
+    }
   }
 
   private saveState(): JsonObject {
