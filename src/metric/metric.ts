@@ -1,6 +1,7 @@
 /** Contract of an evaluation metric and the elementwise implementations. */
 import type { Args } from '../config/spec.ts';
 import type { Dataset } from '../data/dataset.ts';
+import { checkClassLabels } from '../data/labels.ts';
 import { invalidData, invalidParam } from '../errors.ts';
 import type { Json, JsonObject } from '../io/json.ts';
 import { log } from '../math/double.ts';
@@ -260,15 +261,13 @@ export class MulticlassMetric extends LossMetric {
     if (preds.length % labels.length !== 0 || preds.length === 0) {
       throw invalidData(`\`${this.name}\` received ${preds.length} predictions for ${labels.length} labels.`);
     }
+    checkClassLabels(labels, preds.length / labels.length, this.name);
     const { residue, weight } = sum(this, { preds, labels, cols: 1, weights }, labels.length);
     return residue / weight;
   }
   protected item({ preds, labels, weights }: LossInput, i: number, out: Totals): void {
     const k = preds.length / labels.length;
-    const label = Math.trunc(labels[i]!);
-    if (!(label >= 0 && label < k)) {
-      throw invalidData(`Labels must be integers from 0 to ${k - 1} for \`${this.name}\`. Found ${label}.`);
-    }
+    const label = labels[i]!;
     const w = weights === null ? 1 : weights[i]!;
     let loss: number;
     if (this.name === 'merror') {

@@ -10,7 +10,7 @@ import { Mt19937 } from '../math/random.ts';
 import type { Metric } from '../metric/metric.ts';
 import { createMetric, evaluateMetrics, type MetricResult } from '../metric/registry.ts';
 import { sumTogether } from '../metric/team.ts';
-import { DEFAULT_BASE_SCORE, type Objective } from '../objective/objective.ts';
+import { DEFAULT_BASE_SCORE, requireLabels, type Objective } from '../objective/objective.ts';
 import { createObjective } from '../objective/registry.ts';
 import type { FeatureMap, GraphvizStyle } from '../tree/dump.ts';
 import type { Gradient } from '../tree/sampler.ts';
@@ -292,6 +292,7 @@ export class Learner {
     if (this.numClass > 1 && !name.startsWith('multi:')) {
       throw invalidParam(`\`numClass\` belongs to the \`multi:*\` objectives, the objective \`${name}\` does not use it.`);
     }
+    this.objective.checkLabels?.(requireLabels(data, name));
     const margins = this.booster.predictMargin(data, { begin: 0, end: 0 }, this.rng);
     const gradient: Gradient = { n: data.nRow, k: outputs, data: reliably(() => this.gradientRoom(data)) };
     this.objective.gradient(margins, data, iteration, this.rng, gradient, fillTogether);

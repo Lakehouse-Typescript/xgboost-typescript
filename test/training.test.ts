@@ -27,6 +27,66 @@ const dvalid = matrix('label', 100, 2);
 const params: Params = { objective: 'binary:logistic', learningRate: 0.8 };
 
 describe('train', () => {
+  test('later updates check replacement labels before adding a round', () => {
+    const cases: [Params, number, RegExp][] = [
+      [{ objective: 'multi:softprob', numClass: 3 }, 1.5, /integers from 0 to 2.*Found 1\.5/],
+      [{ objective: 'multi:softmax', numClass: 3 }, 3, /integers from 0 to 2.*Found 3/],
+      [{ objective: 'binary:logistic' }, 2, /in \[0, 1\]/],
+      [{ objective: 'binary:hinge' }, 0.5, /0 or 1/],
+      [{ objective: 'reg:gamma' }, 0, /positive/],
+      [{ objective: 'count:poisson' }, -1, /non-negative/],
+      [{ objective: 'reg:tweedie' }, -1, /non-negative/],
+      [{ objective: 'reg:squaredlogerror' }, -1, /greater than -1/],
+    ];
+    for (const [settings, bad, message] of cases) {
+      const data = new DMatrix([[0], [1], [2], [3]], { label: [1, 1, 1, 1] });
+      const booster = new Booster(settings).update(data);
+      data.set({ label: [1, 1, 1, bad] });
+      assert.throws(() => booster.update(data), failure('ERR_INVALID_DATA', message));
+      assert.equal(booster.numBoostedRounds, 1);
+      booster.update(data.set({ label: [1, 1, 1, 1] }));
+      assert.equal(booster.numBoostedRounds, 2);
+    }
+  });
+
+  test('rejecting labels leaves the next DART round reproducible', () => {
+    const x = Array.from({ length: 64 }, (_, i) => [i]);
+    const label = x.map((_, i) => Number(i > 31));
+    const data = new DMatrix(x, { label });
+    const booster = new Booster({ objective: 'binary:logistic', booster: 'dart', rateDrop: 0.5, seed: 42, nthread: 1 });
+    for (let i = 0; i < 5; ++i) {
+      booster.update(data);
+    }
+    const expected = booster.copy().update(data).save();
+    const invalid = new DMatrix(x, { label: [2, ...label.slice(1)] });
+    assert.throws(() => booster.update(invalid), failure('ERR_INVALID_DATA', /in \[0, 1\]/));
+    assert.deepEqual(booster.update(data).save(), expected);
+  });
+
+  test('multiclass metrics reject invalid class IDs even when all classes are present', () => {
+    const x = [[0], [1], [2], [3]];
+    const data = new DMatrix(x, { label: [0, 1, 2, 0] });
+    const valid = new DMatrix(x, { baseMargin: [[6, 0, 0], [0, 6, 0], [0, 0, 6], [6, 0, 0]] });
+    const metrics: Params['evalMetric'][] = ['merror', 'mlogloss', 'auc', 'aucpr', ['aucpr', 'auc'], ['auc', 'aucpr']];
+    for (const evalMetric of metrics) {
+      const settings = { objective: 'multi:softprob', numClass: 3, evalMetric } as const;
+      const { booster } = train(settings, data, { numBoostRound: 0 });
+      for (const bad of [-0.5, 1.5, -1, 3]) {
+        valid.set({ label: [0, 1, 2, bad] });
+        assert.throws(() => booster.evaluate(valid), failure('ERR_INVALID_DATA', /integers from 0 to 2/));
+      }
+    }
+  });
+
+  test('class IDs valid for one model can be out of range for another', () => {
+    const data = new DMatrix([[0], [1], [2]], { label: [0, 1, 2] });
+    const model = (numClass: number) => new Booster({ objective: 'multi:softprob', numClass, baseScore: 0, evalMetric: 'auc' });
+    model(3).update(data);
+    const binary = model(2).update(data.slice([0, 1]));
+    assert.throws(() => binary.evaluate(data), failure('ERR_INVALID_DATA', /integers from 0 to 1.*Found 2/));
+    assert.throws(() => binary.update(data), failure('ERR_INVALID_DATA', /integers from 0 to 1.*Found 2/));
+  });
+
   test('one-hot splits keep the first winning category and missing direction', () => {
     const x = [[0], [0], [1], [1], [33], [33], [NaN], [NaN]];
     const leaves = (label: number[]): number[] => {

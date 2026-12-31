@@ -48,6 +48,8 @@ export interface Objective {
   configure(args: Args): Set<string>;
   /** Number of outputs for the given data. */
   targets(data: Dataset): number;
+  /** Check the targets of a training round before drawing a dropout sample. */
+  checkLabels?(labels: Targets): void;
   gradient(preds: Float32Array, data: Dataset, iteration: number, rng: Mt19937, out: Gradient, fill?: Fill): void;
   /** Intercept on the scale of the transformed prediction. */
   initEstimation(data: Dataset): Float32Array;
@@ -123,6 +125,9 @@ export function checkPredictions(preds: Float32Array, expected: number, name: st
  * Objective whose gradient depends only on the prediction, label and weight of one output.
  */
 export abstract class ElementwiseObjective extends BaseObjective implements PartObjective<RowInput> {
+  /** Label rules belong to the objective. A later round can use new targets. */
+  private readonly checked = new WeakSet<Targets>();
+
   /** Message for labels rejected by {@link validLabel}. */
   protected readonly labelError: string = '';
 
@@ -141,18 +146,23 @@ export abstract class ElementwiseObjective extends BaseObjective implements Part
     return labels;
   }
 
-  protected checkLabels(labels: Targets): void {
+  checkLabels(labels: Targets): void {
+    if (this.checked.has(labels)) {
+      return;
+    }
     const { values } = labels;
     for (let i = 0; i < values.length; ++i) {
-      if (!this.validLabel(values[i]!)) throw invalidData(`${this.labelError} Found ${values[i]}.`);
+      if (!this.validLabel(values[i]!)) {
+        throw invalidData(`${this.labelError} Found ${values[i]}.`);
+      }
     }
+    this.checked.add(labels);
   }
 
-  gradient(preds: Float32Array, data: Dataset, iteration: number, _rng: Mt19937, out: Gradient, fill = fillAlone): void {
+  gradient(preds: Float32Array, data: Dataset, _iteration: number, _rng: Mt19937, out: Gradient, fill = fillAlone): void {
     const labels = requireLabels(data, this.name);
     checkRowWeights(data);
     checkPredictions(preds, labels.values.length, this.name);
-    if (iteration === 0) this.checkLabels(labels);
     fill(this, { preds, labels: this.scaled(labels.values), weights: data.weights, out }, out.n, out.k * ROW_CELLS);
   }
 

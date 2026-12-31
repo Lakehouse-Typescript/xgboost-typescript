@@ -1,6 +1,7 @@
 /** Softmax classification. */
 import { ParamGroup, type Args } from '../config/spec.ts';
 import { ROW_CELLS, type Dataset, type Targets } from '../data/dataset.ts';
+import { checkClassLabels } from '../data/labels.ts';
 import { invalidData, invalidParam } from '../errors.ts';
 import { optional, type Json, type JsonObject } from '../io/json.ts';
 import { log } from '../math/double.ts';
@@ -40,20 +41,14 @@ export class Softmax extends BaseObjective implements PartObjective<RowInput> {
     return this.param.update(args);
   }
 
-  private checkLabels(labels: Targets): void {
-    const k = this.numClass;
-    for (const y of labels.values) {
-      if (!(y >= 0 && y < k && Math.floor(y) === y)) {
-        throw invalidData(`Labels must be integers from 0 to ${k - 1} for \`${this.name}\` with ${k} classes. Found ${y}.`);
-      }
-    }
+  checkLabels(labels: Targets): void {
+    checkClassLabels(labels.values, this.numClass, this.name);
   }
 
-  gradient(preds: Float32Array, data: Dataset, iteration: number, _rng: Mt19937, out: Gradient, fill = fillAlone): void {
+  gradient(preds: Float32Array, data: Dataset, _iteration: number, _rng: Mt19937, out: Gradient, fill = fillAlone): void {
     const labels = requireLabels(data, this.name);
     checkRowWeights(data);
     checkPredictions(preds, out.n * out.k, this.name);
-    if (iteration === 0) this.checkLabels(labels);
     fill(this, { preds, labels: labels.values, weights: data.weights, out }, out.n, out.k * ROW_CELLS);
   }
 

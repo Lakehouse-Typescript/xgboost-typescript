@@ -1,5 +1,6 @@
 /** Area under the ROC and the precision-recall curve for binary, multi-class and ranking tasks. */
 import type { Targets, Dataset } from '../data/dataset.ts';
+import { checkClassLabels } from '../data/labels.ts';
 import { invalidData } from '../errors.ts';
 import { log } from '../math/double.ts';
 import { RT_EPS } from '../math/float.ts';
@@ -300,6 +301,9 @@ export class AreaUnderCurve extends BaseMetric {
     }
     const multiclass = preds.length !== nLabels;
     const k = multiclass ? preds.length / nLabels : labels.cols;
+    if (multiclass) {
+      checkClassLabels(labels.values, k, this.name);
+    }
     if (k === 1) {
       const { auc, aucpr } = binaryAreas(preds, labels.values, weights, curve);
       return { auc: Math.min(auc, 1), aucpr: Math.min(aucpr, 1) };
