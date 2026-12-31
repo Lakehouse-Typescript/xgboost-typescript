@@ -1,6 +1,8 @@
 /** Lookup of evaluation metrics by name. */
+import type { Dataset } from '../data/dataset.ts';
 import { invalidParam } from '../errors.ts';
-import { AreaUnderCurve } from './auc.ts';
+import { round17 } from '../math/format.ts';
+import { AreaUnderCurve, type CurveScores } from './auc.ts';
 import {
   LossMetric,
   MulticlassMetric,
@@ -16,6 +18,7 @@ import {
   rmsle,
   tweedieNloglik,
   type Metric,
+  type Sum,
 } from './metric.ts';
 import { AftNloglik, AlphaMetric, IntervalAccuracy, PseudoHuberMetric } from './parametric.ts';
 import { CoxNloglik, MedianSignificance, RankMetric } from './rank.ts';
@@ -82,4 +85,24 @@ export function createMetric(name: string): Metric {
   const metric: Metric = FACTORIES[prefix as BaseName](param);
   if (metric instanceof LossMetric) metric.source = name;
   return metric;
+}
+
+/** Result of one metric on one data set. */
+export interface MetricResult {
+  readonly metric: string;
+  readonly value: number;
+}
+
+/** Keep metric order for early stopping. Only classification shares the two curves' sort. */
+export function evaluateMetrics(metrics: readonly Metric[], preds: Float32Array, data: Dataset, sum: Sum): MetricResult[] {
+  const paired = !data.groupPtr?.length && metrics.length > 1
+    && metrics.some((m) => m.name === 'auc') && metrics.some((m) => m.name === 'aucpr');
+  let areas: CurveScores | undefined;
+  return metrics.map((m) => {
+    if (paired && m instanceof AreaUnderCurve) {
+      areas ??= m.classification(preds, data, 'both');
+      return { metric: m.name, value: round17(areas[m.name]) };
+    }
+    return { metric: m.name, value: round17(m.evaluate(preds, data, sum)) };
+  });
 }

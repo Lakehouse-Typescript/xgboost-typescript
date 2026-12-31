@@ -3,80 +3,149 @@ import type { Targets, Dataset } from '../data/dataset.ts';
 import { invalidData } from '../errors.ts';
 import { log } from '../math/double.ts';
 import { RT_EPS } from '../math/float.ts';
-import { argsortStable } from '../math/sort.ts';
+import { argsortStable, sortFloats } from '../math/sort.ts';
 import { BaseMetric, rowWeightsOnly } from './metric.ts';
 
 const f32 = Math.fround;
 
-interface Area {
-  fp: number;
-  tp: number;
+type Curve = 'auc' | 'aucpr';
+type Weights = Float32Array | number;
+
+export interface CurveScores {
   auc: number;
-}
-type Weights = Float32Array | null;
-
-function pick(from: Float32Array, order: Uint32Array): Float32Array {
-  const out = new Float32Array(order.length);
-  for (let i = 0; i < out.length; ++i) out[i] = from[order[i]!]!;
-  return out;
+  aucpr: number;
 }
 
-function curveArea(
-  preds: Float32Array,
-  labels: Float32Array,
-  weights: Weights,
-  area: (fpPrev: number, fp: number, tpPrev: number, tp: number) => number,
-): Area {
-  const order = argsortStable(preds, true);
-  const p = pick(preds, order);
-  const y = pick(labels, order);
-  const ws = weights === null ? p.slice().fill(1) : pick(weights, order);
-  let auc = 0;
-  let fp = (1 - y[0]!) * ws[0]!;
-  let tp = f32(y[0]! * ws[0]!);
-  let tpPrev = 0;
-  let fpPrev = 0;
-  for (let i = 1; i < p.length; ++i) {
-    if (p[i] !== p[i - 1]) {
-      auc += area(fpPrev, fp, tpPrev, tp);
-      tpPrev = tp;
-      fpPrev = fp;
-    }
-    const w = ws[i]!;
-    fp += f32(f32(1 - y[i]!) * w);
-    tp += f32(y[i]! * w);
-  }
-  auc += area(fpPrev, fp, tpPrev, tp);
-  return fp <= 0 || tp <= 0 ? { fp: 0, tp: 0, auc: 0 } : { fp, tp, auc };
-}
-
-function rocArea(preds: Float32Array, labels: Float32Array, weights: Weights): Area {
-  return curveArea(preds, labels, weights, (x0, x1, y0, y1) => Math.abs(x0 - x1) * (y0 + y1) * 0.5);
-}
-
-function prArea(preds: Float32Array, labels: Float32Array, weights: Weights): Area {
+/** PR uses label totals in input order. Summing in score order can change the last bit. */
+function positiveWeight(labels: Float32Array, weights: Weights): number {
   let pos = 0;
   let neg = 0;
   for (let i = 0; i < labels.length; ++i) {
-    const w = weights === null ? 1 : weights[i]!;
+    const w = typeof weights === 'number' ? weights : weights[i]!;
     pos += f32(w * labels[i]!);
     neg += f32(w * f32(1 - labels[i]!));
   }
-  if (pos <= 0 || neg <= 0) return { fp: 1, tp: 1, auc: NaN };
-  const { auc } = curveArea(preds, labels, weights, (fpPrev, fp, tpPrev, tp) => {
-    const prPrev = tpPrev / pos;
-    const pr = tp / pos;
-    let a = 1;
-    let b = 0;
-    if (tp !== tpPrev) {
-      const h = (fp - fpPrev) / (tp - tpPrev);
-      a = h + 1;
-      b = (fpPrev - h * tpPrev) / pos;
+  return pos <= 0 || neg <= 0 ? NaN : pos;
+}
+
+function prSegment(fpPrev: number, fp: number, tpPrev: number, tp: number, pos: number): number {
+  if (tp === tpPrev) {
+    return 0;
+  }
+  const prPrev = tpPrev / pos;
+  const pr = tp / pos;
+  const h = (fp - fpPrev) / (tp - tpPrev);
+  const a = h + 1;
+  const b = (fpPrev - h * tpPrev) / pos;
+  if (b !== 0) {
+    return (pr - prPrev - (b / a) * (log(a * pr + b) - log(a * prPrev + b))) / a;
+  }
+  return (pr - prPrev) / a;
+}
+
+interface BinaryAreas extends CurveScores {
+  tp: number;
+}
+
+/**
+ * A binary label fits beside the bits of a probability in a single word.
+ * Shifting [0, 1] left once gives at most 0x7f000000, still a finite nonnegative
+ * float. This also maps both zeros to zero. Within a tie the order is immaterial
+ * because the two counts are exact integers.
+ */
+function probabilityAreas(preds: Float32Array, labels: Float32Array, curve: Curve | 'both'): BinaryAreas | null {
+  const n = preds.length;
+  const bits = new Uint32Array(preds.buffer, preds.byteOffset, n);
+  const keys = new Uint32Array(n);
+  let pos = 0;
+  for (let i = 0; i < n; ++i) {
+    const y = labels[i]!;
+    const p = preds[i]!;
+    const bit = y & 1;
+    if (!(p >= 0 && p <= 1) || y !== bit) {
+      return null;
     }
-    if (b !== 0) return (pr - prPrev - (b / a) * (log(a * pr + b) - log(a * prPrev + b))) / a;
-    return (pr - prPrev) / a;
-  });
-  return { fp: 1, tp: 1, auc };
+    keys[i] = (bits[i]! << 1) | bit;
+    pos += y;
+  }
+  if (pos === 0 || pos === n) {
+    return { auc: NaN, aucpr: NaN, tp: pos };
+  }
+  const sorted = sortFloats(new Float32Array(keys.buffer), new Float32Array(n), n);
+  const order = new Uint32Array(sorted.buffer, sorted.byteOffset, n);
+  let auc = 0;
+  let aucpr = 0;
+  let tp = 0;
+  let fp = 0;
+  let i = n;
+  while (i > 0) {
+    const score = order[i - 1]! >>> 1;
+    const fpPrev = fp;
+    const tpPrev = tp;
+    do {
+      tp += order[--i]! & 1;
+    } while (i > 0 && (order[i - 1]! >>> 1) === score);
+    fp = n - i - tp;
+    if (curve !== 'aucpr') {
+      auc += (fp - fpPrev) * (tpPrev + tp) * 0.5;
+    }
+    if (curve !== 'auc') {
+      aucpr += prSegment(fpPrev, fp, tpPrev, tp, pos);
+    }
+  }
+  return { auc: auc / (fp * tp), aucpr, tp };
+}
+
+/** Both curves use the same cumulative counts at the end of each run of tied scores. */
+function binaryAreas(
+  preds: Float32Array,
+  labels: Float32Array,
+  weights: Weights,
+  curve: Curve | 'both',
+): BinaryAreas {
+  // For short inputs the stable sort already has scratch space.
+  if (weights === 1 && preds.length >= 128) {
+    const scores = probabilityAreas(preds, labels, curve);
+    if (scores !== null) {
+      return scores;
+    }
+  }
+  const roc = curve !== 'aucpr';
+  const pos = curve === 'auc' ? NaN : positiveWeight(labels, weights);
+  const pr = !Number.isNaN(pos);
+  if (!roc && !pr) {
+    return { auc: NaN, aucpr: NaN, tp: 0 };
+  }
+  const order = argsortStable(preds, true);
+  let auc = 0;
+  let aucpr = 0;
+  let fp = 0;
+  let tp = 0;
+  let i = 0;
+  while (i < order.length) {
+    const score = preds[order[i]!]!;
+    const fpPrev = fp;
+    const tpPrev = tp;
+    do {
+      const row = order[i]!;
+      const w = typeof weights === 'number' ? weights : weights[row]!;
+      const y = labels[row]!;
+      // XGBoost computes only the first false-positive term in double precision.
+      fp += i === 0 ? (1 - y) * w : f32(f32(1 - y) * w);
+      tp += f32(y * w);
+      ++i;
+    } while (i < order.length && preds[order[i]!] === score);
+    if (roc) {
+      auc += Math.abs(fpPrev - fp) * (tpPrev + tp) * 0.5;
+    }
+    if (pr) {
+      aucpr += prSegment(fpPrev, fp, tpPrev, tp, pos);
+    }
+  }
+  if (fp <= 0 || tp <= 0) {
+    return { auc: NaN, aucpr: pr ? 0 : NaN, tp: 0 };
+  }
+  return { auc: auc / (fp * tp), aucpr: pr ? aucpr : NaN, tp };
 }
 
 /** Pair-by-pair summation for short groups and weights that can round during addition. */
@@ -187,60 +256,78 @@ function orderLabels(labels: Float32Array, ptr: Uint32Array): LabelOrder {
 }
 
 export class AreaUnderCurve extends BaseMetric {
-  readonly name: 'auc' | 'aucpr';
-  private readonly binary: typeof rocArea;
+  readonly name: Curve;
   private orders = new WeakMap<Dataset, LabelOrder>();
 
-  constructor(name: 'auc' | 'aucpr') {
+  constructor(name: Curve) {
     super();
     this.name = name;
-    this.binary = name === 'auc' ? rocArea : prArea;
   }
 
   reset(): void {
     this.orders = new WeakMap();
   }
 
-  evaluate(preds: Float32Array, data: Dataset): number {
+  private checkedLabels(preds: Float32Array, data: Dataset): Targets | null {
     const labels = data.labels;
-    const ranking = data.groupPtr !== null && data.groupPtr.length > 0;
-    const weights = ranking ? data.weights : rowWeightsOnly(data);
-    if (labels === null || labels.values.length === 0) return NaN;
+    if (labels === null || labels.values.length === 0) {
+      return null;
+    }
     const nLabels = labels.values.length;
     if (preds.length < nLabels || preds.length % nLabels !== 0) {
       throw invalidData(`\`${this.name}\` received ${preds.length} predictions for ${nLabels} labels.`);
     }
-    if (ranking) return this.ranking(preds, labels, data);
-    if (labels.cols > 1) {
-      if (preds.length !== nLabels) throw invalidData(`\`${this.name}\` supports either multi-label or multi-class data.`);
-      return this.perOutput(preds, labels, labels.cols, weights, false);
-    }
-    if (preds.length !== nLabels) return this.perOutput(preds, labels, preds.length / nLabels, weights, true);
-    const { fp, tp, auc } = this.binary(preds, labels.values, weights);
-    const scale = fp * tp;
-    return scale <= 0 ? NaN : Math.min(auc / scale, 1);
+    return labels;
   }
 
-  /** One versus rest for classes, weighted by prevalence; plain average for labels. */
-  private perOutput(preds: Float32Array, labels: Targets, k: number, weights: Weights, multiclass: boolean): number {
+  evaluate(preds: Float32Array, data: Dataset): number {
+    if (data.groupPtr?.length) {
+      const labels = this.checkedLabels(preds, data);
+      return labels === null ? NaN : this.ranking(preds, labels, data);
+    }
+    return this.classification(preds, data, this.name)[this.name];
+  }
+
+  classification(preds: Float32Array, data: Dataset, curve: Curve | 'both'): CurveScores {
+    const weights = rowWeightsOnly(data) ?? 1;
+    const labels = this.checkedLabels(preds, data);
+    if (labels === null) {
+      return { auc: NaN, aucpr: NaN };
+    }
+    const nLabels = labels.values.length;
+    if (labels.cols > 1 && preds.length !== nLabels) {
+      throw invalidData(`\`${this.name}\` supports either multi-label or multi-class data.`);
+    }
+    const multiclass = preds.length !== nLabels;
+    const k = multiclass ? preds.length / nLabels : labels.cols;
+    if (k === 1) {
+      const { auc, aucpr } = binaryAreas(preds, labels.values, weights, curve);
+      return { auc: Math.min(auc, 1), aucpr: Math.min(aucpr, 1) };
+    }
+
+    // Only multiclass ROC weights each output by class prevalence. PR and multi-label
+    // ROC use a plain average. An undefined area propagates to its own average.
     const n = preds.length / k;
-    let total = 0;
-    let totalWeight = 0;
     const p = new Float32Array(n);
     const y = new Float32Array(n);
+    let auc = 0;
+    let aucpr = 0;
+    let totalWeight = 0;
     for (let c = 0; c < k; ++c) {
       for (let i = 0; i < n; ++i) {
         p[i] = preds[i * k + c]!;
-        y[i] = multiclass ? (labels.values[i] === c ? 1 : 0) : labels.values[i * k + c]!;
+        y[i] = multiclass ? Number(labels.values[i] === c) : labels.values[i * k + c]!;
       }
-      const { fp, tp, auc } = this.binary(p, y, weights);
-      const area = fp * tp;
-      if (!(area > 0) || Number.isNaN(auc)) return NaN;
-      const w = multiclass ? tp : 1;
-      total += (auc / area) * w;
+      const area = binaryAreas(p, y, weights, curve);
+      if (Number.isNaN(area.auc) && Number.isNaN(area.aucpr)) {
+        return { auc: NaN, aucpr: NaN };
+      }
+      const w = multiclass ? area.tp : 1;
+      auc += area.auc * w;
       totalWeight += w;
+      aucpr += area.aucpr;
     }
-    return totalWeight === 0 ? NaN : total / totalWeight;
+    return { auc: auc / totalWeight, aucpr: aucpr / k };
   }
 
   private ranking(preds: Float32Array, labels: Targets, data: Dataset): number {
@@ -278,7 +365,7 @@ export class AreaUnderCurve extends BaseMetric {
         }
         auc = groupRoc(scores, scratch, n, w);
       } else {
-        auc = prArea(preds.subarray(begin, end), labels.values.subarray(begin, end), new Float32Array(n).fill(w)).auc;
+        auc = binaryAreas(preds.subarray(begin, end), labels.values.subarray(begin, end), w, 'aucpr').aucpr;
       }
       if (Number.isNaN(auc)) continue;
       total += auc;

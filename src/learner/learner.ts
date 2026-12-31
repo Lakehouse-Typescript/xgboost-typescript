@@ -6,10 +6,9 @@ import type { DumpFormat, FeatureScores, GradientBooster, ImportanceType, ModelS
 import { GBLinear } from '../booster/gblinear.ts';
 import { GBTree } from '../booster/gbtree.ts';
 import { integer, isObject, member, numbers, optional, strings, text, type Json, type JsonObject } from '../io/json.ts';
-import { round17 } from '../math/format.ts';
 import { Mt19937 } from '../math/random.ts';
 import type { Metric } from '../metric/metric.ts';
-import { createMetric } from '../metric/registry.ts';
+import { createMetric, evaluateMetrics, type MetricResult } from '../metric/registry.ts';
 import { sumTogether } from '../metric/team.ts';
 import { DEFAULT_BASE_SCORE, type Objective } from '../objective/objective.ts';
 import { createObjective } from '../objective/registry.ts';
@@ -63,12 +62,6 @@ export interface PredictSpec {
   readonly training: boolean;
   /** Keeps the output axis even when there is a single output. */
   readonly strictShape: boolean;
-}
-
-/** Result of one metric on one data set. */
-export interface MetricResult {
-  readonly metric: string;
-  readonly value: number;
 }
 
 const notFitted = (): XGBoostError =>
@@ -358,7 +351,7 @@ export class Learner {
     this.checkData(data, false);
     const margins = this.booster.predictMargin(data, { begin: 0, end: 0 }, null);
     const preds = transformTogether(this.objective, { values: margins, cols: this.state.outputs });
-    return this.metrics.map((m) => ({ metric: m.name, value: round17(m.evaluate(preds, data, sumTogether)) }));
+    return evaluateMetrics(this.metrics, preds, data, sumTogether);
   }
 
   predict(data: Dataset, spec: PredictSpec): Tensor {

@@ -38,5 +38,6 @@ reference/soak.sh "$PWD/venv/bin/python" api.py 1 20 150 runs
 `THREADS=3 reference/soak.sh …` compares every case once more on that many threads. The training benchmarks take the number
 of threads as their last argument.
 
-Run `node reference/speed/ranking.ts` to time repeated ranking evaluations on generated queries with tied scores.
-It prints the median of nine runs after warmup and the score for each metric.
+Run `node reference/speed/auc.ts` to time binary and weighted multiclass evaluation with AUC and AUCPR.
+Run `node reference/speed/ranking.ts` to time ranking evaluation on generated queries with tied scores.
+Both scripts print the median of nine runs after warmup and the score for each metric.
