@@ -732,6 +732,7 @@ export class XGBClassifier<L extends ClassLabel = number> extends XGBModel<Array
         throw invalidData(`The model to continue from has the classes ${known}, the label ${label} is none of them.`);
       });
     const params = modelParams(this.params);
+    const initialObjective = this.params.objective;
     const asked = params.objective === this.#used ? this.#asked : params.objective;
     params.objective = asked;
     if (asked !== 'multi:softmax' && (labels.length > 2 || (start !== null && start.booster.numClasses > 1))) params.objective = 'multi:softprob';
@@ -741,7 +742,7 @@ export class XGBClassifier<L extends ClassLabel = number> extends XGBModel<Array
     if (start !== null) o.xgbModel = start.booster;
     yield* this.rounds(params, x, y, encode, o, this.notes(labels));
     this.#labels = Object.freeze(labels);
-    if (this.params.customObjective === undefined) {
+    if (this.params.customObjective === undefined && this.params.objective === initialObjective) {
       const fitted = { ...this.params, objective: params.objective };
       if (fitted.numClass !== undefined) fitted.numClass = this.booster.numClasses;
       this.replaceParams(fitted);

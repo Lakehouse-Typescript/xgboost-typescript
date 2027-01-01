@@ -137,6 +137,10 @@ export function fixed(x: number, digits: number): string {
   if (!Number.isFinite(x)) return x > 0 ? 'inf' : '-inf';
   const a = Math.abs(x);
   const sign = x < 0 || Object.is(x, -0) ? '-' : '';
+  if (digits === 0) {
+    const lower = Math.floor(a);
+    return sign + (a - lower === 0.5 && lower % 2 === 0 ? lower : BigInt(Math.round(a)));
+  }
   if (a >= 1e21) return `${sign}${BigInt(a)}.${'0'.repeat(digits)}`;
   // Values with exactly one more binary digit after the point lie in the middle of two results.
   if (Number.isInteger(a * 2 ** (digits + 1)) && !Number.isInteger(a * 2 ** digits)) {

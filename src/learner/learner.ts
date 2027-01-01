@@ -528,8 +528,12 @@ export class Learner {
   loadConfig(json: Json): void {
     allOrNothing(() => {
       this.remember();
+      const previous = this.objective;
       this.readConfig(json);
       this.apply(new Map());
+      if (this.initialized && previous !== this.objective) {
+        this.setState(this.state.numFeature, this.numClass, this.numTarget, this.boostFromAverage, this.baseScore);
+      }
     });
   }
 

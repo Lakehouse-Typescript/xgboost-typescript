@@ -185,6 +185,9 @@ export class GBTree implements GradientBooster {
     this.keptWeights = this.weightDrop;
     this.weightDrop = [];
     this.trees = [];
+    const count = this.model.values.num_trees;
+    onRollback(() => { this.model.values.num_trees = count; });
+    this.model.values.num_trees = 0;
     this.groups = [];
     this.indptr = [0];
     this.forget();

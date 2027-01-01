@@ -82,7 +82,21 @@ export class Softmax extends BaseObjective implements PartObjective<RowInput> {
     this.checkLabels(labels);
     const k = this.numClass;
     const base = new Float32Array(k);
-    for (let i = 0; i < labels.values.length; ++i) base[labels.values[i]!]! += data.weights === null ? 1 : data.weights[i]!;
+    // Keep the reference accumulation order until a positive weight disappears entirely.
+    for (let i = 0; i < labels.values.length; ++i) {
+      const c = labels.values[i]!;
+      const weight = data.weights === null ? 1 : data.weights[i]!;
+      const previous = base[c]!;
+      base[c] = previous + weight;
+      if (weight > 0 && base[c] === previous) {
+        const counts = new Float64Array(k);
+        for (let row = 0; row < labels.values.length; ++row) {
+          counts[labels.values[row]!]! += data.weights === null ? 1 : data.weights[row]!;
+        }
+        base.set(counts);
+        break;
+      }
+    }
     const total = sumWeights(data.weights, labels.values.length);
     if (!(total >= RT_EPS)) throw invalidData('Weights must contain at least one non-zero value.');
     const scale = 1 / total;
