@@ -1,6 +1,6 @@
 # XGBoost TypeScript — Model training and Python interoperability
 
-[Project and setup](README.md)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [Features](FEATURES.md)
 
 ## Choose a decision threshold
 

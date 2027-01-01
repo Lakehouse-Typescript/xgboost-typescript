@@ -1,5 +1,7 @@
 # Comparison with XGBoost
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 These scripts record random problems with the real XGBoost and replay them with this package. A case is
 the same when model files, configuration, predictions, SHAP values, metrics, dumps and log lines agree in
 every bit.
