@@ -2,7 +2,7 @@
 
 Train gradient-boosted trees in Node.js or a browser to classify records or predict numeric values. Use SHAP to see how each feature affects a prediction. Exchange models with Python using JSON or UBJSON.
 
-Node.js 20+ · [`xgboost-typescript` on npm](https://www.npmjs.com/package/xgboost-typescript) · [Quick start](#quick-start) · [Next step](#compare-input-formats) · [Features](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/FEATURES.md) · [Model training and Python interoperability](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notices](NOTICE)
+Node.js 20+ · [`xgboost-typescript` on npm](https://www.npmjs.com/package/xgboost-typescript) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [Next step](#compare-input-formats) · [Features](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/FEATURES.md) · [Model training and Python interoperability](https://github.com/Lakehouse-Typescript/xgboost-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notices](NOTICE)
 
 ## Quick start
 
@@ -139,3 +139,15 @@ console.log(model.booster.dump()[0]);
 ## Compare input formats
 
 The [columnar training example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/independent-packages.md#train-on-columns) trains with Arrow chunks and a sliced DataFusion batch. Compare both sets of predictions with the plain-array result, including the row with a missing value.
+
+## Install from source
+
+From the repository root, install this checkout in a temporary project. The last command imports `XGBClassifier` from the archive and prints its name.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+(cd "$app" && node --input-type=module -e "import { XGBClassifier } from 'xgboost-typescript'; console.log(XGBClassifier.name)")
+```

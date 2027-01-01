@@ -52,6 +52,7 @@ const FACTORIES = {
 } satisfies Record<string, (param: string | null) => Metric>;
 
 type BaseName = keyof typeof FACTORIES;
+export type { BaseName as MetricBaseName };
 /** Name of a built-in metric, optionally with a parameter such as `ndcg@10`, `error@0.7` or `map@5-`. */
 export type MetricName =
   | Exclude<BaseName, 'ams' | 'tweedie-nloglik'>

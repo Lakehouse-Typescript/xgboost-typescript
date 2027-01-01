@@ -88,7 +88,7 @@ export type { DumpFormat, ImportanceType } from './booster/booster.ts';
 export { XGBoostError, type XGBoostErrorCode } from './errors.ts';
 export type { Bytes } from './io/json.ts';
 export { XGBOOST_VERSION } from './learner/learner.ts';
-export type { MetricName } from './metric/registry.ts';
+export type { MetricName, MetricBaseName } from './metric/registry.ts';
 export type { ObjectiveName } from './objective/registry.ts';
 export type { FeatureType, GraphvizStyle } from './tree/dump.ts';
 export { setWarningHandler, type WarningHandler } from './warnings.ts';
