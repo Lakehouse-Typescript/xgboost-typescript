@@ -1,6 +1,6 @@
 {
   "name": "xgboost-typescript",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Train and explain gradient-boosted trees in TypeScript and run XGBoost models in Node.js and browsers.",
   "repository": {
     "type": "git",
