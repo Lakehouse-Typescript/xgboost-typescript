@@ -371,9 +371,9 @@ Errors are of the class `XGBoostError` with a stable `code` such as `ERR_INVALID
 
 ## Checked against XGBoost
 
-The test suite replays 511 problems recorded with XGBoost 3.5.0 and compares every bit: model files, the
+The test suite replays 511 reference cases recorded with XGBoost 3.5.0 and compares every bit: model files, the
 training configuration, predictions, SHAP values, metrics, dumps and log lines. Among them are models
-written by XGBoost 1.3, 1.7, 2.1 and 3.0. The folder `reference` of the source code records as many new problems
+written by XGBoost 1.3, 1.7, 2.1 and 3.0. The folder `reference` of the source code records as many new cases
 as you like.
 
 XGBoost runs on one thread and with the math functions of V8 for these recordings. Several threads or the
