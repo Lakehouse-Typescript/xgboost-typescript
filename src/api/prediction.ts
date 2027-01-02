@@ -43,15 +43,22 @@ export class Prediction<Row extends NestedNumbers = NestedNumbers> extends Float
 
   /** All rows as views. */
   rows(): Float32Array[] {
-    return Array.from({ length: this.shape[0] ?? 0 }, (_, i) => this.row(i));
+    const rows = new Array<Float32Array>(this.shape[0] ?? 0);
+    const width = this.stride();
+    const { buffer, byteOffset } = this;
+    for (let i = 0; i < rows.length; ++i) {
+      rows[i] = new Float32Array(buffer, byteOffset + 4 * i * width, width);
+    }
+    return rows;
   }
 
   /** Value at a position, one index per dimension. `undefined` outside of the shape. */
   get(...index: number[]): number | undefined {
+    if (index.length !== this.shape.length) return undefined;
     let at = 0;
     for (let d = 0; d < this.shape.length; ++d) {
-      const i = index[d] ?? 0;
-      if (i < 0 || i >= this.shape[d]!) return undefined;
+      const i = index[d]!;
+      if (!Number.isInteger(i) || i < 0 || i >= this.shape[d]!) return undefined;
       at = at * this.shape[d]! + i;
     }
     return this[at];
@@ -73,8 +80,14 @@ export class Prediction<Row extends NestedNumbers = NestedNumbers> extends Float
     }
     const build = (d: number, at: number, step: number): NestedNumbers[] => {
       const size = shape[d]!;
-      const inner = size === 0 ? 0 : step / size;
-      return Array.from({ length: size }, (_, i) => (d === shape.length - 1 ? this[at + i]! : build(d + 1, at + i * inner, inner)));
+      const result = new Array<NestedNumbers>(size);
+      if (d === shape.length - 1) {
+        for (let i = 0; i < size; ++i) result[i] = this[at + i]!;
+      } else if (size > 0) {
+        const inner = step / size;
+        for (let i = 0; i < size; ++i) result[i] = build(d + 1, at + i * inner, inner);
+      }
+      return result;
     };
     return build(0, 0, this.length);
   }
