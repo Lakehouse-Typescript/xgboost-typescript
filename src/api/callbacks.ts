@@ -213,27 +213,33 @@ export function logEvaluation(options: LogEvaluationOptions = {}): Callback {
   options = checkOptions('logEvaluation', options, LOG_OPTIONS);
   const { period = 1, showStdv = true, logger = (line: string) => console.log(line) } = options;
   checkCount('period', period, 1);
-  let skipped: string | null = null;
-  return {
-    afterRound(ctx) {
-      const parts: string[] = [];
-      for (const [data, metrics] of Object.entries(ctx.history)) {
-        for (const [metric, scores] of Object.entries(metrics)) {
-          const at = scores.length - 1;
-          const std = showStdv ? ctx.deviations?.[data]?.[metric]?.[at] : undefined;
-          parts.push(`${data}-${metric}:${fixed(scores[at]!, 5)}${std === undefined ? '' : `+${fixed(std, 5)}`}`);
-        }
+  let skipped: number | null = null;
+  function log(ctx: TrainingContext, round: number): void {
+    const parts: string[] = [];
+    for (const [data, metrics] of Object.entries(ctx.history)) {
+      for (const [metric, scores] of Object.entries(metrics)) {
+        const at = scores.length - 1;
+        const std = showStdv ? ctx.deviations?.[data]?.[metric]?.[at] : undefined;
+        parts.push(`${data}-${metric}:${fixed(scores[at]!, 5)}${std === undefined ? '' : `+${fixed(std, 5)}`}`);
       }
-      if (parts.length === 0) return;
-      const line = `[${ctx.round}]\t${parts.join('\t')}`;
-      if (ctx.round % period === 0) {
-        logger(line);
-        skipped = null;
-      } else skipped = line;
-    },
-    afterTraining() {
-      if (skipped !== null) logger(skipped);
+    }
+    if (parts.length === 0) return;
+    logger(`[${round}]\t${parts.join('\t')}`);
+  }
+  return {
+    beforeTraining() {
       skipped = null;
+    },
+    afterRound(ctx) {
+      // History retains the scores. Only format rounds that actually get printed.
+      skipped = ctx.round % period === 0 ? null : ctx.round;
+      if (skipped === null) log(ctx, ctx.round);
+    },
+    afterTraining(ctx) {
+      // A beforeRound stop can advance ctx.round past the last completed round.
+      const last = skipped;
+      skipped = null;
+      if (last !== null) log(ctx, last);
     },
   };
 }
