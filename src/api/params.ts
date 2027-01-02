@@ -297,26 +297,29 @@ const NAMES: Readonly<Record<keyof Params, true>> = {
 /** Names of all parameters. */
 export const PARAMETER_NAMES = Object.keys(NAMES) as readonly (keyof Params)[];
 
-function monotoneByName(value: Readonly<Record<string, number>>, names: readonly string[]): number[] {
+type FeatureIndex = (name: string) => number;
+
+function monotoneByName(value: Readonly<Record<string, number>>, names: readonly string[], lookup: FeatureIndex): number[] {
   const wrong = notNamed(value);
   if (wrong !== null) throw invalidParam(`\`monotoneConstraints\` is a list or an object with names of features such as \`{ age: 1 }\`, received ${wrong}.`);
-  const unknown = Object.keys(value).find((n) => !names.includes(n));
+  const unknown = Object.keys(value).find((n) => lookup(n) < 0);
   if (unknown !== undefined) throw invalidParam(`\`monotoneConstraints\` names the unknown feature "${unknown}".`);
   return names.map((n) => own(value, n) ?? 0);
 }
 
-function interactionsByName(value: unknown, names: readonly string[]): string {
+function interactionsByName(value: unknown, lookup: FeatureIndex): string {
   const wrong = (): XGBoostError =>
     invalidParam(`\`interactionConstraints\` is a list of groups of features such as \`[['a', 'b'], ['c', 'd']]\`, received ${show(value)}.`);
   const index = (f: unknown): number => {
     if (typeof f === 'number') return f;
     if (typeof f !== 'string') throw wrong();
-    const i = names.indexOf(f);
+    const i = lookup(f);
     if (i < 0) throw invalidParam(`\`interactionConstraints\` names the unknown feature "${f}".`);
     return i;
   };
   if (!Array.isArray(value)) throw wrong();
-  const groups = value.map((group: unknown) => {
+  // Visit holes too. A single missing group would otherwise serialize as [].
+  const groups = Array.from(value, (group: unknown) => {
     if (!isArray(group)) throw wrong();
     return `[${Array.from(group, index).join(', ')}]`;
   });
@@ -373,14 +376,28 @@ export function checkNames<P extends Params>(given: P, more: readonly string[] =
 
 /** Translates parameters for the learner. Constraints by name need the feature names of the data. */
 export function toArgs(params: Params, featureNames: readonly string[] = []): Map<string, unknown> {
+  // Keep a single name lookup cheap. Share the index across repeated constraints.
+  let searched = false;
+  let indices: Map<string, number> | undefined;
+  const lookup = (name: string): number => {
+    if (!searched) {
+      searched = true;
+      return featureNames.indexOf(name);
+    }
+    if (!indices) {
+      indices = new Map();
+      for (let i = featureNames.length - 1; i >= 0; --i) indices.set(featureNames[i]!, i);
+    }
+    return indices.get(name) ?? -1;
+  };
   const args = new Map<string, unknown>();
   for (const [name, value] of Object.entries(checkNames(params))) {
     if (value === undefined || value === null) continue;
     let v: unknown = value;
     if (name === 'monotoneConstraints' && typeof v === 'object') {
-      v = isArray(v) ? Array.from(v) : monotoneByName(v as Record<string, number>, featureNames);
+      v = isArray(v) ? Array.from(v) : monotoneByName(v as Record<string, number>, featureNames, lookup);
     } else if (name === 'interactionConstraints' && typeof v !== 'string') {
-      v = interactionsByName(v, featureNames);
+      v = interactionsByName(v, lookup);
     }
     args.set(toSnake(name), v);
   }

@@ -136,6 +136,13 @@ describe('parameters', () => {
     assert.equal(text({ monotoneConstraints: { a: 1, c: -1 } }), text({ monotoneConstraints: [1, 0, -1] }));
     assert.equal(text({ interactionConstraints: [['a', 'b'], ['c']] }), text({ interactionConstraints: [[0, 1], [2]] }));
     assert.equal(text({ interactionConstraints: [Int32Array.of(0, 1), [2]] as never }), text({ interactionConstraints: [[0, 1], [2]] }));
+    assert.equal(text({ interactionConstraints: [] }), text({}));
+    assert.throws(() => text({ interactionConstraints: new Array(1) }), failure('ERR_INVALID_PARAMETER', /list of groups/));
+    assert.throws(() => text({ interactionConstraints: [['a', 'z']] }), failure('ERR_INVALID_PARAMETER', /"z"/));
+    assert.equal(
+      text({ monotoneConstraints: { c: -1 }, interactionConstraints: [['c', 0], ['b']] }),
+      text({ monotoneConstraints: [0, 0, -1], interactionConstraints: [[2, 0], [1]] }),
+    );
     assert.throws(() => text({ monotoneConstraints: { z: 1 } }), failure('ERR_INVALID_PARAMETER', /"z"/));
     assert.throws(
       () => train({ monotoneConstraints: { a: 1 } }, matrix(), { numBoostRound: 1 }),
